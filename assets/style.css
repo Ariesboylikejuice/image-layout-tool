@@ -198,6 +198,7 @@ button, input { font-family: inherit; }
   text-decoration: none;
   transition: background .16s, color .16s;
 }
+.nav-links a { white-space: nowrap; }
 .nav-links a:hover { color: var(--primary-dark); background: #f1f2fb; }
 .nav-links .nav-github svg { width: 16px; height: 16px; }
 
@@ -589,7 +590,8 @@ button, input { font-family: inherit; }
 }
 
 /* ---------- 在线工具 ---------- */
-.tool-section { padding: 20px 0 88px; }
+.tool-section { padding: 36px 0 88px; }
+#tool, #download { scroll-margin-top: 84px; }
 
 .tool-card {
   padding: 20px 20px 18px;
@@ -1030,7 +1032,7 @@ button, input { font-family: inherit; }
 
 /* ---------- 下载区：支持作者卡片 ---------- */
 .dl-grid.has-support {
-  grid-template-columns: repeat(3, minmax(0, 1fr)) 212px;
+  grid-template-columns: repeat(3, minmax(0, 1fr)) 236px;
   gap: 16px;
 }
 .dl-grid.has-support .dl-card { padding: 24px 20px 20px; }
@@ -1039,7 +1041,6 @@ button, input { font-family: inherit; }
 .dl-grid.has-support .dl-meta dd { font-size: 12.5px; }
 
 .dl-card.dl-support {
-  overflow: hidden;
   border-color: #f8d7df;
   background: linear-gradient(180deg, #ffffff 0%, #fff5f7 100%);
   box-shadow: 0 18px 40px -24px rgba(225, 29, 72, .35);
@@ -1047,31 +1048,35 @@ button, input { font-family: inherit; }
 .dl-card.dl-support:hover {
   box-shadow: 0 26px 46px -22px rgba(225, 29, 72, .45);
 }
-.dl-card.dl-support::before {
-  content: "\2665";
-  position: absolute;
-  right: 6px;
-  bottom: 52px;
-  font-size: 92px;
-  line-height: 1;
-  color: rgba(244, 63, 94, .08);
-  pointer-events: none;
-}
-.dl-card.dl-support .dl-top,
-.dl-card.dl-support .dl-points { position: relative; }
-.dl-card.dl-support .dl-points li::before { color: #f43f5e; }
 .dl-ico.love { background: #ffe7ec; color: #e11d48; }
-.dl-card.dl-support .btn-support { position: relative; z-index: 1; }
-
-.btn-support {
-  color: #fff;
-  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
-  box-shadow: 0 10px 22px -10px rgba(225, 29, 72, .7);
+.dl-card.dl-support .support-qr {
+  border: 1px solid #f6d9e0;
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+  box-shadow: 0 10px 22px -16px rgba(225, 29, 72, .35);
 }
-.btn-support:hover:not(:disabled) {
-  transform: translateY(-1px);
-  filter: brightness(1.04);
-  box-shadow: 0 16px 28px -10px rgba(225, 29, 72, .75);
+.dl-card.dl-support .support-qr img { display: block; width: 100%; height: auto; }
+.dl-card.dl-support .support-tip {
+  margin: auto 0 0;
+  padding-top: 10px;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #a8566a;
+}
+
+/* 点击「支持作者」入口后，二维码模块闪烁高亮 */
+.dl-card.dl-support.flash { animation: supportFlash 1.05s ease-in-out 2; }
+@keyframes supportFlash {
+  0%, 100% {
+    transform: none;
+    box-shadow: 0 18px 40px -24px rgba(225, 29, 72, .35), 0 0 0 0 rgba(244, 63, 94, .55);
+  }
+  50% {
+    transform: translateY(-5px) scale(1.025);
+    box-shadow: 0 30px 50px -22px rgba(225, 29, 72, .55), 0 0 0 10px rgba(244, 63, 94, 0);
+  }
 }
 
 /* 导航里的「支持作者」 */
@@ -1106,104 +1111,6 @@ button, input { font-family: inherit; }
   color: #9299ae;
 }
 .footer-bottom a { color: inherit; }
-
-/* ---------- 右下角：支持作者二维码 ---------- */
-.support {
-  position: fixed;
-  right: 20px;
-  bottom: 20px;
-  z-index: 70;
-  width: 236px;
-  padding: 14px 14px 12px;
-  border: 1px solid #e8eaf4;
-  border-radius: 18px;
-  background: #fff;
-  box-shadow: 0 26px 54px -16px rgba(20, 28, 70, .38), 0 4px 14px rgba(15, 23, 42, .08);
-  text-align: center;
-}
-.support.intro { animation: supportIn .5s .4s cubic-bezier(.2, .8, .2, 1) both; }
-
-@keyframes supportIn {
-  from { opacity: 0; transform: translateY(18px) scale(.95); }
-  to { opacity: 1; transform: none; }
-}
-
-.support-close {
-  position: absolute;
-  right: 8px;
-  top: 8px;
-  width: 24px;
-  height: 24px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 50%;
-  background: #f1f3fa;
-  color: #7c8299;
-  cursor: pointer;
-  transition: background .15s, color .15s;
-}
-.support-close:hover { background: #e6e9f6; color: #333a55; }
-.support-close svg { width: 12px; height: 12px; }
-
-.support-title {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding: 2px 18px 10px 4px;
-  font-size: 14.5px;
-  font-weight: 700;
-  letter-spacing: .2px;
-  color: #1b2138;
-}
-.support-heart { display: grid; color: #f43f5e; }
-.support-heart svg { width: 15px; height: 15px; }
-
-.support-qr {
-  border: 1px solid #eef0f6;
-  border-radius: 12px;
-  background: #f6f7fb;
-  overflow: hidden;
-}
-.support-qr img { display: block; width: 100%; height: auto; }
-
-.support-tip { margin: 9px 0 0; font-size: 12px; color: #8a90a6; }
-
-.support-fab {
-  position: fixed;
-  right: 18px;
-  bottom: 18px;
-  z-index: 70;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 10px 16px;
-  border: 1px solid #f3dbe2;
-  border-radius: 999px;
-  background: #fff;
-  box-shadow: 0 16px 34px -10px rgba(20, 28, 70, .38), 0 3px 10px rgba(15, 23, 42, .08);
-  font-size: 13px;
-  font-weight: 700;
-  color: #e11d48;
-  cursor: pointer;
-  transition: transform .18s, box-shadow .18s;
-}
-.support-fab:hover { transform: translateY(-2px); box-shadow: 0 20px 38px -10px rgba(20, 28, 70, .42); }
-.support-fab svg { width: 16px; height: 16px; }
-
-/* 点击「支持作者」入口后，二维码卡片闪烁高亮 */
-.support.flash { animation: supportFlash 1.05s ease-in-out 2; }
-@keyframes supportFlash {
-  0%, 100% {
-    transform: none;
-    box-shadow: 0 26px 54px -16px rgba(20, 28, 70, .38), 0 4px 14px rgba(15, 23, 42, .08), 0 0 0 0 rgba(244, 63, 94, .55);
-  }
-  50% {
-    transform: translateY(-5px) scale(1.03);
-    box-shadow: 0 30px 60px -16px rgba(20, 28, 70, .45), 0 4px 14px rgba(15, 23, 42, .08), 0 0 0 12px rgba(244, 63, 94, 0);
-  }
-}
 
 /* ---------- PDF 预览弹窗 ---------- */
 .modal {
@@ -1406,7 +1313,7 @@ body.pv-open .toast.show { transform: translate(-50%, 0); }
 @media (max-width: 760px) {
   .container { padding: 0 16px; }
   .section { padding: 60px 0; }
-  .tool-section { padding: 8px 0 64px; }
+  .tool-section { padding: 22px 0 64px; }
   .hero { padding: 44px 0 40px; }
   .hero-mock { margin-top: 38px; }
   .hero-chips { gap: 6px 14px; font-size: 12.5px; }
@@ -1431,9 +1338,6 @@ body.pv-open .toast.show { transform: translate(-50%, 0); }
   .dl-card.primary { grid-column: auto; }
   .dl-grid.has-support { grid-template-columns: 1fr; }
 
-  .support { right: 12px; bottom: 12px; width: 208px; }
-  .support-fab { right: 12px; bottom: 12px; }
-
   .modal { padding: 0; }
   .modal-dialog { width: 100%; height: 100dvh; max-height: none; border-radius: 0; }
   .modal-head { padding: 10px 12px; }
@@ -1454,10 +1358,6 @@ body.pv-open .toast.show { transform: translate(-50%, 0); }
   .hero-actions .btn { flex: 1 1 100%; }
   .feature-strip { justify-content: flex-start; }
   .dl-card { padding: 20px 16px 18px; }
-}
-
-@media (max-height: 700px) and (min-width: 761px) {
-  .support { width: 200px; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -168,87 +168,21 @@
   //  · 点击 × 收起为右下角小胶囊「♥ 支持作者」，点击小胶囊再次展开
   //  · 小屏默认收起为小胶囊
   //  · 桌面端自动避让：当二维码卡片会挡住「在线工具卡 / 下载卡片」时自动收起，不遮挡按钮
-  function initSupportCard() {
-    var card = $('#supportCard');
-    var fab = $('#supportFab');
-    var closeBtn = $('#supportClose');
-    if (!card || !fab) return;
-
-    var userTouched = false; // 用户手动收起 / 展开后，不再自动切换
-    var small = false;
-    try { small = window.matchMedia('(max-width: 760px)').matches; } catch (e) {}
-
-    function measure() {
-      if (!card.hidden) {
-        var r = card.getBoundingClientRect();
-        if (r.width > 0) card._w = r.width;
-        if (r.height > 0) card._h = r.height;
-      }
-    }
-    function collapse(byUser) {
-      if (byUser) userTouched = true;
-      card.hidden = true;
-      fab.hidden = false;
-    }
-    function expand(byUser) {
-      if (byUser) userTouched = true;
-      card.hidden = false;
-      fab.hidden = true;
-    }
-
-    closeBtn && closeBtn.addEventListener('click', function () { collapse(true); });
-    fab.addEventListener('click', function () { expand(true); });
-
-    // 点击页面里的「支持作者」入口（导航栏、下载区卡片、页脚）：展开二维码卡片并闪烁高亮
-    function revealSupport() {
-      expand(true); // 视为用户主动操作，之后滚动时不再自动收起
-      card.classList.remove('flash');
-      void card.offsetWidth; // 强制重排，保证连续点击也能重播动画
-      card.classList.add('flash');
-      clearTimeout(card._flashTimer);
-      card._flashTimer = setTimeout(function () { card.classList.remove('flash'); }, 2300);
-      try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
-    }
+  // 点击页面里的「支持作者」入口（导航栏、页脚）：平滑滚动到二维码模块并闪烁高亮
+  function initSupportJump() {
+    var card = $('#supportTeaser');
+    if (!card) return;
     $$('.js-goto-support').forEach(function (el) {
       el.addEventListener('click', function (e) {
         e.preventDefault();
-        revealSupport();
+        try { card.scrollIntoView({ behavior: 'smooth', block: 'center' }); } catch (err) { card.scrollIntoView(); }
+        card.classList.remove('flash');
+        void card.offsetWidth; // 强制重排，保证连续点击也能重播动画
+        card.classList.add('flash');
+        clearTimeout(card._flashTimer);
+        card._flashTimer = setTimeout(function () { card.classList.remove('flash'); }, 2300);
       });
     });
-
-    // 首屏入场动画播完后移除标记，避免之后每次显示都重播
-    setTimeout(function () { card.classList.remove('intro'); }, 1300);
-
-    if (small) { collapse(false); return; }
-
-    var avoidEls = $$('#toolCard, .dl-grid');
-    function avoid() {
-      if (userTouched || small || !avoidEls.length) return;
-      measure();
-      var w = card._w || 236;
-      var h = card._h || 380;
-      var vw = window.innerWidth;
-      var vh = window.innerHeight;
-      // 固定右下角卡片占据的区域（外扩 28px 安全边距）
-      var x0 = vw - 20 - w - 28;
-      var y0 = vh - 20 - h - 28;
-      var hit = false;
-      for (var i = 0; i < avoidEls.length; i++) {
-        var r = avoidEls[i].getBoundingClientRect();
-        if (r.width > 0 && r.height > 0 && r.right > x0 && r.bottom > y0 && r.top < vh && r.bottom > 0) {
-          hit = true;
-          break;
-        }
-      }
-      if (hit && !card.hidden) collapse(false);
-      else if (!hit && card.hidden) expand(false);
-    }
-    window.addEventListener('scroll', avoid, { passive: true });
-    window.addEventListener('resize', avoid);
-    // 等首屏布局稳定后再判断一次
-    setTimeout(avoid, 350);
-    setTimeout(avoid, 1000);
-    avoid();
   }
 
   // 三个功能页签切换
@@ -1693,7 +1627,7 @@
   // ======================================================================
   function boot() {
     initSiteLinks();
-    initSupportCard();
+    initSupportJump();
     initTabs();
     initPreview();
 
