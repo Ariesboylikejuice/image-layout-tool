@@ -1028,6 +1028,57 @@ button, input { font-family: inherit; }
 .dl-tip p { margin: 0; }
 .dl-tip b { color: #2a3150; }
 
+/* ---------- 下载区：支持作者卡片 ---------- */
+.dl-grid.has-support {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) 212px;
+  gap: 16px;
+}
+.dl-grid.has-support .dl-card { padding: 24px 20px 20px; }
+.dl-grid.has-support .dl-reco { left: 20px; }
+.dl-grid.has-support .dl-meta { padding: 11px 4px; }
+.dl-grid.has-support .dl-meta dd { font-size: 12.5px; }
+
+.dl-card.dl-support {
+  overflow: hidden;
+  border-color: #f8d7df;
+  background: linear-gradient(180deg, #ffffff 0%, #fff5f7 100%);
+  box-shadow: 0 18px 40px -24px rgba(225, 29, 72, .35);
+}
+.dl-card.dl-support:hover {
+  box-shadow: 0 26px 46px -22px rgba(225, 29, 72, .45);
+}
+.dl-card.dl-support::before {
+  content: "\2665";
+  position: absolute;
+  right: 6px;
+  bottom: 52px;
+  font-size: 92px;
+  line-height: 1;
+  color: rgba(244, 63, 94, .08);
+  pointer-events: none;
+}
+.dl-card.dl-support .dl-top,
+.dl-card.dl-support .dl-points { position: relative; }
+.dl-card.dl-support .dl-points li::before { color: #f43f5e; }
+.dl-ico.love { background: #ffe7ec; color: #e11d48; }
+.dl-card.dl-support .btn-support { position: relative; z-index: 1; }
+
+.btn-support {
+  color: #fff;
+  background: linear-gradient(135deg, #fb7185 0%, #e11d48 100%);
+  box-shadow: 0 10px 22px -10px rgba(225, 29, 72, .7);
+}
+.btn-support:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.04);
+  box-shadow: 0 16px 28px -10px rgba(225, 29, 72, .75);
+}
+
+/* 导航里的「支持作者」 */
+.nav-links .nav-support { color: #d92d55; }
+.nav-links .nav-support:hover { color: #be123c; background: #fff1f4; }
+.nav-links .nav-support svg { width: 14px; height: 14px; color: #f43f5e; }
+
 /* ---------- 页脚 ---------- */
 .footer { padding: 36px 0 24px; background: #fff; }
 .footer-inner {
@@ -1140,6 +1191,19 @@ button, input { font-family: inherit; }
 }
 .support-fab:hover { transform: translateY(-2px); box-shadow: 0 20px 38px -10px rgba(20, 28, 70, .42); }
 .support-fab svg { width: 16px; height: 16px; }
+
+/* 点击「支持作者」入口后，二维码卡片闪烁高亮 */
+.support.flash { animation: supportFlash 1.05s ease-in-out 2; }
+@keyframes supportFlash {
+  0%, 100% {
+    transform: none;
+    box-shadow: 0 26px 54px -16px rgba(20, 28, 70, .38), 0 4px 14px rgba(15, 23, 42, .08), 0 0 0 0 rgba(244, 63, 94, .55);
+  }
+  50% {
+    transform: translateY(-5px) scale(1.03);
+    box-shadow: 0 30px 60px -16px rgba(20, 28, 70, .45), 0 4px 14px rgba(15, 23, 42, .08), 0 0 0 12px rgba(244, 63, 94, 0);
+  }
+}
 
 /* ---------- PDF 预览弹窗 ---------- */
 .modal {
@@ -1315,10 +1379,17 @@ body.pv-open .toast { top: auto; bottom: 54px; transform: translate(-50%, 14px);
 body.pv-open .toast.show { transform: translate(-50%, 0); }
 
 /* ---------- 响应式 ---------- */
+@media (max-width: 1160px) {
+  .dl-grid.has-support { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
+  .dl-grid.has-support .dl-card { padding: 24px 22px 20px; }
+  .dl-grid.has-support .dl-reco { left: 22px; }
+}
+
 @media (max-width: 1080px) {
   .feature-grid { grid-template-columns: repeat(2, 1fr); }
   .dl-grid { grid-template-columns: repeat(2, 1fr); }
   .dl-card.primary { grid-column: 1 / -1; }
+  .dl-grid.has-support .dl-card.primary { grid-column: auto; }
 }
 
 @media (max-width: 920px) {
@@ -1358,6 +1429,7 @@ body.pv-open .toast.show { transform: translate(-50%, 0); }
 
   .dl-grid { grid-template-columns: 1fr; }
   .dl-card.primary { grid-column: auto; }
+  .dl-grid.has-support { grid-template-columns: 1fr; }
 
   .support { right: 12px; bottom: 12px; width: 208px; }
   .support-fab { right: 12px; bottom: 12px; }
@@ -1375,9 +1447,10 @@ body.pv-open .toast.show { transform: translate(-50%, 0); }
   .feature-grid { grid-template-columns: 1fr; }
   .hero h1 { font-size: 28px; }
   .hero-sub { font-size: 14.5px; }
-  .nav-inner { gap: 10px; }
+  .nav-inner { gap: 8px; }
+  .brand-text { font-size: 15px; }
   .brand-text small { display: none; }
-  .nav-links { margin-left: 0; }
+  .nav-links { display: none; }
   .hero-actions .btn { flex: 1 1 100%; }
   .feature-strip { justify-content: flex-start; }
   .dl-card { padding: 20px 16px 18px; }

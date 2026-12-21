@@ -199,6 +199,23 @@
     closeBtn && closeBtn.addEventListener('click', function () { collapse(true); });
     fab.addEventListener('click', function () { expand(true); });
 
+    // 点击页面里的「支持作者」入口（导航栏、下载区卡片、页脚）：展开二维码卡片并闪烁高亮
+    function revealSupport() {
+      expand(true); // 视为用户主动操作，之后滚动时不再自动收起
+      card.classList.remove('flash');
+      void card.offsetWidth; // 强制重排，保证连续点击也能重播动画
+      card.classList.add('flash');
+      clearTimeout(card._flashTimer);
+      card._flashTimer = setTimeout(function () { card.classList.remove('flash'); }, 2300);
+      try { card.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch (e) {}
+    }
+    $$('.js-goto-support').forEach(function (el) {
+      el.addEventListener('click', function (e) {
+        e.preventDefault();
+        revealSupport();
+      });
+    });
+
     // 首屏入场动画播完后移除标记，避免之后每次显示都重播
     setTimeout(function () { card.classList.remove('intro'); }, 1300);
 
