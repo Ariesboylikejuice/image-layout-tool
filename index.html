@@ -1,0 +1,587 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>图片排版工具 — 图片排版生成 PDF · PDF 合并 · PDF 拆分</title>
+  <meta name="description" content="图片排版工具：多张图片按 2/3/4 张每页排成 A4 横向 PDF，多个 PDF 原样合并，PDF 按页或按范围拆分。支持网页在线使用与 Windows 桌面版，文件仅在本地处理。">
+  <meta name="theme-color" content="#5b5cf0">
+  <meta property="og:title" content="图片排版工具 — 图片排版生成 PDF · PDF 合并 · PDF 拆分">
+  <meta property="og:description" content="图片排版、PDF 合并与 PDF 拆分，一个工具全搞定。在线即用，也可下载 Windows 桌面版。">
+  <meta property="og:type" content="website">
+  <link rel="icon" href="assets/favicon.ico">
+  <link rel="stylesheet" href="assets/style.css">
+  <script src="assets/config.js"></script>
+</head>
+<body>
+
+<!-- ======================= 顶部导航 ======================= -->
+<header class="nav" id="top">
+  <div class="container nav-inner">
+    <a class="brand" href="#top" aria-label="图片排版工具 首页">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+          <circle cx="9" cy="10" r="1.6" fill="currentColor" stroke="none"></circle>
+          <path d="M4.5 17l4.2-4.2a1.6 1.6 0 0 1 2.3 0L15 16.8"></path>
+          <path d="M13.6 15.4l1.9-1.9a1.6 1.6 0 0 1 2.3 0l2 2"></path>
+        </svg>
+      </span>
+      <span class="brand-text">图片排版工具<small>Image Layout Tool</small></span>
+    </a>
+
+    <nav class="nav-links" aria-label="主导航">
+      <a href="#features">功能特性</a>
+      <a href="#tool">在线使用</a>
+      <a href="#download">下载客户端</a>
+      <a id="navGithub" class="nav-github" href="https://github.com" target="_blank" rel="noopener">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 .5A11.5 11.5 0 0 0 .5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2.17c-3.2.7-3.88-1.37-3.88-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z"/></svg>
+        GitHub
+      </a>
+    </nav>
+
+    <a class="btn btn-primary btn-sm nav-cta" href="#tool">立即在线使用</a>
+  </div>
+</header>
+
+<main>
+
+  <!-- ======================= Hero ======================= -->
+  <section class="hero">
+    <div class="hero-glow g1" aria-hidden="true"></div>
+    <div class="hero-glow g2" aria-hidden="true"></div>
+    <div class="container hero-inner">
+      <a class="hero-badge" href="#download">
+        <span class="dot"></span>
+        全新 v1.7 · 支持拖拽、应用内预览
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6l6 6-6 6"></path></svg>
+      </a>
+
+      <h1><span class="nowrap">图片排版、</span><span class="nowrap">PDF 合并与拆分</span><br><span class="grad">一个工具全搞定</span></h1>
+      <p class="hero-sub">
+        把多张图片排成 A4 横向 PDF，把多个 PDF 原样合并成一份，或把一份 PDF 按页拆开。
+        无需安装即可在线使用，也可以下载到电脑本地离线运行——文件只在你自己的设备上处理。
+      </p>
+
+      <div class="hero-actions">
+        <a class="btn btn-primary btn-lg" href="#tool">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"></path></svg>
+          立即在线使用
+        </a>
+        <a class="btn btn-ghost btn-lg js-download-win" href="#download">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"></path></svg>
+          下载 Windows 版
+        </a>
+      </div>
+
+      <ul class="hero-chips" role="list">
+        <li>免安装 · 单文件 exe</li>
+        <li>A4 横向 · 2 / 3 / 4 张每页</li>
+        <li>白底 · 无水印 · 无占位框</li>
+        <li>文件不上传服务器</li>
+      </ul>
+
+      <!-- 产品示意窗口（纯装饰） -->
+      <div class="hero-mock" aria-hidden="true">
+        <div class="mock-window">
+          <div class="mock-top">
+            <span class="mock-dots"><i></i><i></i><i></i></span>
+            <span class="mock-title">图片排版与 PDF 工具 <em>v1.7</em></span>
+            <span class="mock-spacer"></span>
+          </div>
+          <div class="mock-tabs">
+            <span class="on">图片排版</span><span>PDF 合并</span><span>PDF 拆分</span>
+          </div>
+          <div class="mock-body">
+            <div class="mock-side">
+              <div class="mock-row">
+                <span class="mock-thumb t1"></span>
+                <span class="mock-lines"><i class="w70"></i><i class="w45"></i></span>
+              </div>
+              <div class="mock-row">
+                <span class="mock-thumb t2"></span>
+                <span class="mock-lines"><i class="w60"></i><i class="w40"></i></span>
+              </div>
+              <div class="mock-row">
+                <span class="mock-thumb t3"></span>
+                <span class="mock-lines"><i class="w75"></i><i class="w35"></i></span>
+              </div>
+              <div class="mock-option">
+                <span class="mock-seg"><i class="on">2 张</i><i>3 张</i><i>4 张</i></span>
+                <span class="mock-btn">生成 PDF</span>
+              </div>
+            </div>
+            <div class="mock-stage">
+              <div class="mock-page">
+                <div class="mock-slot filled"><span class="mock-shot"></span></div>
+                <div class="mock-slot"></div>
+              </div>
+              <div class="mock-pager">A4 横向 · 第 1 / 1 页</div>
+            </div>
+          </div>
+        </div>
+        <div class="mock-float f1">
+          <span class="mf-ico ok">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"></path></svg>
+          </span>
+          <span><b>已生成 PDF</b><small>共 2 页 · 4 张图片</small></span>
+        </div>
+        <div class="mock-float f2">
+          <span class="mf-ico pdf">PDF</span>
+          <span><b>原样合并</b><small>保留文字与清晰度</small></span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 功能特性 ======================= -->
+  <section class="section" id="features">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">功能特性</span>
+        <h2>三个常用功能，一个界面全搞定</h2>
+        <p>桌面版与网页版功能一致，界面简单直接，打开就能用，不需要注册或登录。</p>
+      </div>
+
+      <div class="feature-grid">
+        <article class="feature-card">
+          <span class="feature-ico c-indigo">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7.5" height="7.5" rx="2"></rect><rect x="13.5" y="3" width="7.5" height="7.5" rx="2"></rect><rect x="3" y="13.5" width="7.5" height="7.5" rx="2"></rect><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="2"></rect></svg>
+          </span>
+          <h3>图片排版生成 PDF</h3>
+          <p>支持 <b>2 / 3 / 4 张每页</b>，自动按顺序分页，输出 A4 横向白底 PDF。图片按原比例缩放到各自栏位居中，不变形；两栏时第二栏留白，和原来「左图右空」的版式一致。</p>
+          <ul class="feature-tags">
+            <li>支持 JPG / PNG / WebP / BMP / GIF</li>
+            <li>也可把 PDF 每页当图片排入</li>
+          </ul>
+        </article>
+
+        <article class="feature-card">
+          <span class="feature-ico c-sky">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h2"></path><path d="M16 4h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2"></path><path d="M9 12h10"></path><path d="M15 8l4 4-4 4"></path></svg>
+          </span>
+          <h3>PDF 合并（原样合并）</h3>
+          <p>把多个 PDF 按列表顺序合成一个文件，<b>不重新排版、不转成图片</b>：原有的矢量文字仍可复制、清晰度不损失。列表可上移、下移调整顺序，合并前还能先预览一遍。</p>
+          <ul class="feature-tags">
+            <li>按列表顺序合并</li>
+            <li>合并前可预览结果</li>
+          </ul>
+        </article>
+
+        <article class="feature-card">
+          <span class="feature-ico c-violet">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v7"></path><path d="M12 4l-3 3M12 4l3 3"></path><path d="M5 13h14a1 1 0 0 1 1 1v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4a1 1 0 0 1 1-1z"></path><path d="M9 17.5h6"></path></svg>
+          </span>
+          <h3>PDF 拆分（按页 / 按范围）</h3>
+          <p>把一个 PDF 的每一页拆成单独的 PDF 文件，或按 <b>1-3, 4-6, 8</b> 这样的页码范围分组拆分。填错范围会明确提示原因，拆分完成后可直接在界面里逐个预览。</p>
+          <ul class="feature-tags">
+            <li>每页一个文件</li>
+            <li>按页码范围分组</li>
+          </ul>
+        </article>
+
+        <article class="feature-card">
+          <span class="feature-ico c-green">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.5C7.9 19.3 5 15.4 5 11V6l7-3z"></path><path d="M9 12l2 2 4-4"></path></svg>
+          </span>
+          <h3>本地处理，隐私安全</h3>
+          <p>网页版的所有转换都在<b>你的浏览器本地</b>完成，文件不会上传到任何服务器；Windows 桌面版断网也能用。界面无广告、无水印，也没有多余的弹窗。</p>
+          <ul class="feature-tags">
+            <li>无需注册 / 登录</li>
+            <li>不限次数，完全免费</li>
+          </ul>
+        </article>
+      </div>
+
+      <div class="feature-strip" role="list">
+        <span role="listitem"><i class="fs-ico">↧</i>拖拽文件到窗口即可添加</span>
+        <span role="listitem"><i class="fs-ico">◉</i>应用内 PDF 预览，翻页 / 缩放</span>
+        <span role="listitem"><i class="fs-ico">✓</i>拆分结果一键打包下载</span>
+        <span role="listitem"><i class="fs-ico">⌘</i>Windows 10 / 11 64 位</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================= 在线使用 ======================= -->
+  <section class="section tool-section" id="tool">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">在线使用</span>
+        <h2>不用安装，直接在浏览器里用</h2>
+        <p>添加或拖入文件 → 点击生成 → 自动弹出预览并下载。所有处理都在你的浏览器本地完成，文件不会上传。</p>
+      </div>
+
+      <div class="tool-card" id="toolCard">
+        <div class="tool-tabs" role="tablist" aria-label="功能切换">
+          <button class="tool-tab active" role="tab" aria-selected="true" aria-controls="panel-layout" data-tab="layout" type="button">图片排版</button>
+          <button class="tool-tab" role="tab" aria-selected="false" aria-controls="panel-merge" data-tab="merge" type="button">PDF 合并</button>
+          <button class="tool-tab" role="tab" aria-selected="false" aria-controls="panel-split" data-tab="split" type="button">PDF 拆分</button>
+          <span class="tool-tab-note" id="toolTabNote">A4 横向 · 2 / 3 / 4 张每页</span>
+        </div>
+
+        <!-- ---------- 面板一：图片排版 ---------- -->
+        <div class="tool-panel active" id="panel-layout" role="tabpanel" data-panel="layout">
+          <div class="dropzone" id="layoutDrop">
+            <span class="dz-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5"></path><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"></path></svg>
+            </span>
+            <div class="dz-text">
+              <strong>把图片或 PDF 拖到这里</strong>
+              <span>也可点击下方按钮选择文件；PDF 的每一页会当作一张图片排入</span>
+            </div>
+            <div class="dz-actions">
+              <button class="btn btn-primary btn-sm" id="layoutPickImg" type="button">＋ 添加图片</button>
+              <button class="btn btn-outline btn-sm" id="layoutPickPdf" type="button">＋ 添加 PDF</button>
+            </div>
+            <input type="file" id="layoutImgInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/gif" multiple hidden>
+            <input type="file" id="layoutPdfInput" accept="application/pdf,.pdf" multiple hidden>
+          </div>
+
+          <div class="list-box" id="layoutListBox" hidden>
+            <div class="list-head">
+              <span id="layoutCount">已添加 0 张</span>
+              <div class="list-head-actions">
+                <button class="btn btn-text btn-xs" id="layoutClear" type="button">清空</button>
+              </div>
+            </div>
+            <div class="file-list" id="layoutList" role="list"></div>
+          </div>
+
+          <div class="tool-foot">
+            <div class="foot-left">
+              <span class="field-label">每页张数</span>
+              <div class="seg" id="layoutPer" role="group" aria-label="每页张数">
+                <button type="button" class="active" data-per="2">2 张</button>
+                <button type="button" data-per="3">3 张</button>
+                <button type="button" data-per="4">4 张</button>
+              </div>
+              <span class="est" id="layoutEstimate">还没有添加文件</span>
+            </div>
+            <div class="foot-right">
+              <button class="btn btn-outline" id="layoutPreview" type="button" disabled>预览排版</button>
+              <button class="btn btn-primary" id="layoutGenerate" type="button" disabled>生成 PDF</button>
+            </div>
+          </div>
+          <p class="tool-status" id="layoutStatus">请添加图片或 PDF 开始排版（默认 2 张每页：左图右空）</p>
+        </div>
+
+        <!-- ---------- 面板二：PDF 合并 ---------- -->
+        <div class="tool-panel" id="panel-merge" role="tabpanel" data-panel="merge" hidden>
+          <div class="dropzone" id="mergeDrop">
+            <span class="dz-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h2"></path><path d="M16 4h2a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-2"></path><path d="M9 12h10"></path><path d="M15 8l4 4-4 4"></path></svg>
+            </span>
+            <div class="dz-text">
+              <strong>把多个 PDF 拖到这里</strong>
+              <span>按列表顺序原样合并成一个 PDF，保留原有文字与清晰度</span>
+            </div>
+            <div class="dz-actions">
+              <button class="btn btn-primary btn-sm" id="mergePick" type="button">＋ 添加 PDF</button>
+            </div>
+            <input type="file" id="mergeInput" accept="application/pdf,.pdf" multiple hidden>
+          </div>
+
+          <div class="list-box" id="mergeListBox" hidden>
+            <div class="list-head">
+              <span id="mergeCount">已添加 0 个 PDF</span>
+              <div class="list-head-actions">
+                <button class="btn btn-text btn-xs" id="mergeClear" type="button">清空</button>
+              </div>
+            </div>
+            <div class="file-list" id="mergeList" role="list"></div>
+          </div>
+
+          <div class="tool-foot">
+            <div class="foot-left">
+              <span class="est" id="mergeEstimate">还没有添加 PDF</span>
+            </div>
+            <div class="foot-right">
+              <button class="btn btn-outline" id="mergePreview" type="button" disabled>预览合并</button>
+              <button class="btn btn-primary" id="mergeRun" type="button" disabled>合并并下载</button>
+            </div>
+          </div>
+          <p class="tool-status" id="mergeStatus">按照列表从上到下的顺序合并，可用每行的 ↑ ↓ 调整顺序；双击某行可预览该文件</p>
+        </div>
+
+        <!-- ---------- 面板三：PDF 拆分 ---------- -->
+        <div class="tool-panel" id="panel-split" role="tabpanel" data-panel="split" hidden>
+          <div class="dropzone" id="splitDrop">
+            <span class="dz-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v7"></path><path d="M12 4l-3 3M12 4l3 3"></path><path d="M5 13h14a1 1 0 0 1 1 1v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-4a1 1 0 0 1 1-1z"></path></svg>
+            </span>
+            <div class="dz-text">
+              <strong id="splitDzTitle">把要拆分的 PDF 拖到这里</strong>
+              <span id="splitDzHint">一次拆分一个 PDF；拆分后的每个文件都可以在界面里预览</span>
+            </div>
+            <div class="dz-actions">
+              <button class="btn btn-primary btn-sm" id="splitPick" type="button">选择 PDF</button>
+            </div>
+            <input type="file" id="splitInput" accept="application/pdf,.pdf" hidden>
+          </div>
+
+          <div class="split-file" id="splitFileCard" hidden>
+            <span class="file-ico pdf">PDF</span>
+            <div class="split-file-meta">
+              <strong id="splitFileName"></strong>
+              <span id="splitFileInfo"></span>
+            </div>
+            <div class="split-file-actions">
+              <button class="btn btn-text btn-xs" id="splitReplace" type="button">更换 PDF</button>
+              <button class="btn btn-text btn-xs danger" id="splitClear" type="button">移除</button>
+            </div>
+          </div>
+
+          <div class="split-options" id="splitOptions" hidden>
+            <div class="split-mode" role="radiogroup" aria-label="拆分方式">
+              <label class="radio-card">
+                <input type="radio" name="splitMode" value="each" checked>
+                <span class="radio-mark"></span>
+                <span class="radio-body">
+                  <strong>每页拆成一个 PDF</strong>
+                  <small>5 页的文件会生成 5 个单页 PDF，例如 xxx_第01页.pdf</small>
+                </span>
+              </label>
+              <label class="radio-card">
+                <input type="radio" name="splitMode" value="ranges">
+                <span class="radio-mark"></span>
+                <span class="radio-body">
+                  <strong>按页码范围分组</strong>
+                  <small>每一段范围生成一个 PDF，例如 1-3 一页、4-6 一页、8 单独一页</small>
+                </span>
+              </label>
+            </div>
+            <div class="ranges-row" id="splitRangesRow" hidden>
+              <label class="field-label" for="splitRanges">页码范围</label>
+              <input type="text" id="splitRanges" class="text-input" placeholder="例如：1-3, 4-6, 8" autocomplete="off" spellcheck="false">
+              <span class="ranges-hint">支持中文逗号、顿号、空格分隔，以及 1~3、1—3 的写法</span>
+            </div>
+          </div>
+
+          <div class="tool-foot">
+            <div class="foot-left">
+              <span class="est" id="splitEstimate">请先选择要拆分的 PDF</span>
+            </div>
+            <div class="foot-right">
+              <button class="btn btn-primary" id="splitRun" type="button" disabled>开始拆分</button>
+            </div>
+          </div>
+          <p class="tool-status" id="splitStatus">拆分完成后会弹出预览，并可一键打包下载全部结果</p>
+        </div>
+      </div>
+
+      <p class="tool-privacy">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v5c0 4.4-2.9 8.3-7 9.5C7.9 19.3 5 15.4 5 11V6l7-3z"></path><path d="M9 12l2 2 4-4"></path></svg>
+        所有转换都在你的浏览器本地完成，文件不会被上传；页面加载完成后断网也能继续使用。
+      </p>
+    </div>
+  </section>
+
+  <!-- ======================= 下载 ======================= -->
+  <section class="section download-section" id="download">
+    <div class="container">
+      <div class="section-head">
+        <span class="eyebrow">下载客户端</span>
+        <h2>多端支持，选择适合你的方式</h2>
+        <p>网页版打开即用；Windows 桌面版免安装、单文件，支持把文件直接拖进窗口，断网也能使用。</p>
+      </div>
+
+      <div class="dl-grid">
+        <!-- Windows 桌面版 -->
+        <article class="dl-card primary">
+          <span class="dl-reco" id="recoWin" hidden>推荐你的设备</span>
+          <div class="dl-top">
+            <span class="dl-ico win" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 5.5l7.4-1v7.1H3V5.5zm0 13l7.4 1v-7.1H3v6.1zm8.4 1.1L21 21V12.9h-9.6v6.7zM11.4 4.4v7.2H21V3l-9.6 1.4z"/></svg>
+            </span>
+            <div class="dl-name">
+              <h3>Windows 桌面版</h3>
+              <p>Windows 10 / 11 · 64 位</p>
+            </div>
+          </div>
+          <dl class="dl-meta">
+            <div><dt>版本</dt><dd>1.7</dd></div>
+            <div><dt>大小</dt><dd>约 92 MB</dd></div>
+            <div><dt>类型</dt><dd>单文件 exe</dd></div>
+          </dl>
+          <ul class="dl-points">
+            <li>支持图片 / PDF 拖拽添加、应用内预览</li>
+            <li>图片排版、PDF 合并、PDF 拆分三个独立页签</li>
+            <li>免安装，无需 Python 或其他运行环境</li>
+          </ul>
+          <a class="btn btn-primary btn-block js-download-win" id="btnDownloadWin" href="#download" rel="noopener">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"></path></svg>
+            立即下载
+          </a>
+          <p class="dl-note">下载后双击运行；首次运行若被 Windows 提示，请点「更多信息 → 仍要运行」。</p>
+        </article>
+
+        <!-- 在线版 -->
+        <article class="dl-card">
+          <div class="dl-top">
+            <span class="dl-ico web" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M3 12h18"></path><path d="M12 3c2.6 2.7 4 5.7 4 9s-1.4 6.3-4 9c-2.6-2.7-4-5.7-4-9s1.4-6.3 4-9z"></path></svg>
+            </span>
+            <div class="dl-name">
+              <h3>网页在线版</h3>
+              <p>任意现代浏览器 · 免安装</p>
+            </div>
+          </div>
+          <dl class="dl-meta">
+            <div><dt>版本</dt><dd>持续更新</dd></div>
+            <div><dt>大小</dt><dd>无需下载</dd></div>
+            <div><dt>类型</dt><dd>浏览器内运行</dd></div>
+          </dl>
+          <ul class="dl-points">
+            <li>打开页面即可使用，功能与桌面版一致</li>
+            <li>浏览器本地处理，文件不上传服务器</li>
+            <li>支持手机、平板与电脑浏览器</li>
+          </ul>
+          <a class="btn btn-outline btn-block" href="#tool">立即在线使用</a>
+          <p class="dl-note">推荐使用最新版 Chrome / Edge 浏览器，体验最佳。</p>
+        </article>
+
+        <!-- GitHub -->
+        <article class="dl-card">
+          <div class="dl-top">
+            <span class="dl-ico git" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5A11.5 11.5 0 0 0 .5 12a11.5 11.5 0 0 0 7.86 10.92c.58.1.79-.25.79-.56v-2.17c-3.2.7-3.88-1.37-3.88-1.37-.52-1.34-1.28-1.7-1.28-1.7-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.23-1.28-5.23-5.68 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.77 0c2.2-1.49 3.16-1.18 3.16-1.18.63 1.59.24 2.76.12 3.05.74.81 1.19 1.83 1.19 3.09 0 4.41-2.69 5.38-5.25 5.67.41.36.78 1.06.78 2.14v3.17c0 .31.2.67.8.56A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z"/></svg>
+            </span>
+            <div class="dl-name">
+              <h3>源码与更新</h3>
+              <p>GitHub 仓库 / Releases</p>
+            </div>
+          </div>
+          <dl class="dl-meta">
+            <div><dt>托管</dt><dd>GitHub Pages</dd></div>
+            <div><dt>源码</dt><dd>网页源码</dd></div>
+            <div><dt>更新</dt><dd>随版本发布</dd></div>
+          </dl>
+          <ul class="dl-points">
+            <li>在仓库查看网页版源码与更新记录</li>
+            <li>下载历史版本，或提交问题与建议</li>
+            <li>欢迎 Star 支持这个项目</li>
+          </ul>
+          <a class="btn btn-outline btn-block" id="btnGithub" href="https://github.com" target="_blank" rel="noopener">前往 GitHub</a>
+          <p class="dl-note">桌面版安装包发布在仓库的 Releases 页面。</p>
+        </article>
+      </div>
+
+      <div class="dl-tip">
+        <span class="dl-tip-ico" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><circle cx="12" cy="7.6" r="1" fill="currentColor" stroke="none"></circle></svg>
+        </span>
+        <p><b>怎么选？</b> 偶尔用、或临时在别人的电脑上用 —— 直接选「网页在线版」；经常处理大量图片和 PDF、希望断网可用、支持拖拽 —— 下载「Windows 桌面版」。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ======================= 页脚 ======================= -->
+<footer class="footer">
+  <div class="container footer-inner">
+    <div class="footer-brand">
+      <span class="brand-mark small" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3"></rect>
+          <circle cx="9" cy="10" r="1.6" fill="currentColor" stroke="none"></circle>
+          <path d="M4.5 17l4.2-4.2a1.6 1.6 0 0 1 2.3 0L15 16.8"></path>
+          <path d="M13.6 15.4l1.9-1.9a1.6 1.6 0 0 1 2.3 0l2 2"></path>
+        </svg>
+      </span>
+      <div>
+        <strong>图片排版工具</strong>
+        <p>图片排版生成 PDF · PDF 合并 · PDF 拆分</p>
+      </div>
+    </div>
+    <nav class="footer-links" aria-label="页脚导航">
+      <a href="#features">功能特性</a>
+      <a href="#tool">在线使用</a>
+      <a href="#download">下载客户端</a>
+      <a id="footGithub" href="https://github.com" target="_blank" rel="noopener">GitHub</a>
+    </nav>
+  </div>
+  <div class="container footer-bottom">
+    <span>© 2026 图片排版工具 · 所有文件仅在你的设备本地处理</span>
+    <span>用 <a href="https://github.com" id="footPages" target="_blank" rel="noopener">GitHub Pages</a> 托管</span>
+  </div>
+</footer>
+
+<!-- ======================= 右下角：支持作者二维码 ======================= -->
+<aside class="support intro" id="supportCard" aria-label="支持作者">
+  <button class="support-close" id="supportClose" type="button" aria-label="收起二维码" title="收起">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+  </button>
+  <div class="support-title">
+    <span class="support-heart" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 21s-7.5-4.6-9.6-9A5.4 5.4 0 0 1 12 6.5 5.4 5.4 0 0 1 21.6 12c-2.1 4.4-9.6 9-9.6 9z"/></svg>
+    </span>
+    支持作者，可扫描这里
+  </div>
+  <div class="support-qr">
+    <img src="assets/wechat-pay.jpg" alt="微信支付收款二维码" loading="lazy">
+  </div>
+  <p class="support-tip">微信扫一扫 · 感谢你的支持</p>
+</aside>
+<button class="support-fab" id="supportFab" type="button" aria-label="支持作者，展开二维码" title="支持作者" hidden>
+  <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 21s-7.5-4.6-9.6-9A5.4 5.4 0 0 1 12 6.5 5.4 5.4 0 0 1 21.6 12c-2.1 4.4-9.6 9-9.6 9z"/></svg>
+  <span>支持作者</span>
+</button>
+
+<!-- ======================= PDF 预览弹窗 ======================= -->
+<div class="modal" id="previewModal" hidden>
+  <div class="modal-backdrop" data-pv-close></div>
+  <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="pvName" tabindex="-1">
+    <div class="modal-head">
+      <div class="modal-title">
+        <span class="pv-badge">PDF 预览</span>
+        <span id="pvName">预览</span>
+      </div>
+      <button class="icon-btn" type="button" data-pv-close aria-label="关闭预览" title="关闭 (Esc)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </div>
+
+    <div class="modal-bar">
+      <div class="pv-group" id="pvFileGroup">
+        <button class="btn btn-outline btn-xs" id="pvFilePrev" type="button">◀ 上一个文件</button>
+        <span class="pv-info" id="pvFileLabel">1 / 1 个文件</span>
+        <button class="btn btn-outline btn-xs" id="pvFileNext" type="button">下一个文件 ▶</button>
+      </div>
+      <div class="pv-group">
+        <button class="btn btn-outline btn-xs" id="pvPrev" type="button">上一页</button>
+        <span class="pv-info" id="pvPageLabel">1 / 1 页</span>
+        <button class="btn btn-outline btn-xs" id="pvNext" type="button">下一页</button>
+      </div>
+      <div class="pv-group">
+        <button class="btn btn-outline btn-xs" id="pvZoomOut" type="button" title="缩小">－</button>
+        <span class="pv-info" id="pvZoomLabel">100%</span>
+        <button class="btn btn-outline btn-xs" id="pvZoomIn" type="button" title="放大">＋</button>
+        <button class="btn btn-outline btn-xs" id="pvFit" type="button">适应宽度</button>
+      </div>
+      <div class="pv-group pv-group-right">
+        <button class="btn btn-primary btn-xs" id="pvDownload" type="button">下载 PDF</button>
+      </div>
+    </div>
+
+    <div class="modal-body" id="pvBody">
+      <div class="pv-stage">
+        <canvas id="pvCanvas"></canvas>
+      </div>
+      <div class="pv-loading" id="pvLoading">正在渲染页面…</div>
+    </div>
+
+    <div class="modal-foot">鼠标滚轮滚动 · Shift+滚轮左右滚动 · ← / → 翻页 · Ctrl+←/→ 切换文件 · Esc 关闭</div>
+  </div>
+</div>
+
+<!-- 轻提示 -->
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<!-- 第三方库（已放在本地，离线也可用） -->
+<script src="vendor/pdf-lib.min.js"></script>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/pdfjs/pdf.min.js"></script>
+<!-- 站点与在线工具逻辑 -->
+<script src="assets/app.js"></script>
+</body>
+</html>

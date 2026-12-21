@@ -1,0 +1,1709 @@
+/* ==========================================================================
+   图片排版工具 — 站点交互 + 在线工具逻辑
+   --------------------------------------------------------------------------
+   · 站点部分：下载链接自动推导、推荐设备标签、右下角支持卡片折叠
+   · 在线工具：图片排版 / PDF 合并 / PDF 拆分 / PDF 预览
+     全部在浏览器本地完成（pdf-lib 读写 PDF，pdf.js 渲染预览，JSZip 打包）
+   ========================================================================== */
+(function () {
+  'use strict';
+
+  // ======================================================================
+  // 基础工具
+  // ======================================================================
+  var $ = function (sel, root) { return (root || document).querySelector(sel); };
+  var $$ = function (sel, root) { return Array.prototype.slice.call((root || document).querySelectorAll(sel)); };
+
+  var MM = 72 / 25.4;             // 1mm = 72/25.4 pt
+  var PAGE_W = 297 * MM;          // A4 横向 宽（pt）
+  var PAGE_H = 210 * MM;          // A4 横向 高（pt）
+  var MARGIN_X = 9, MARGIN_Y = 7; // 左右 / 上下页边距（mm），与桌面版一致
+  var PAD_X = 2, PAD_Y = 3;       // 每格内留白（mm），与桌面版一致
+
+  var IMG_EXT_RE = /\.(png|jpe?g|webp|bmp|gif)$/i;
+  var PDF_EXT_RE = /\.pdf$/i;
+
+  function esc(s) {
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function uid() {
+    return 'f' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  }
+  function stripExt(name) {
+    var i = String(name).lastIndexOf('.');
+    return i > 0 ? String(name).slice(0, i) : String(name);
+  }
+  function pad2(n) { return String(n).padStart(2, '0'); }
+  function fmtSize(bytes) {
+    if (!isFinite(bytes) || bytes < 0) return '-';
+    if (bytes < 1024) return bytes + ' B';
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+    if (bytes < 1024 * 1024 * 1024) return (bytes / 1024 / 1024).toFixed(2) + ' MB';
+    return (bytes / 1024 / 1024 / 1024).toFixed(2) + ' GB';
+  }
+  function isPdfFile(f) {
+    return !!f && (f.type === 'application/pdf' || PDF_EXT_RE.test(f.name || ''));
+  }
+  function isImageFile(f) {
+    return !!f && ((/^image\/(png|jpe?g|webp|bmp|gif)$/i.test(f.type || '') && !/tiff?/i.test(f.type || '')) || IMG_EXT_RE.test(f.name || ''));
+  }
+
+  // 轻提示
+  var toastTimer = null;
+  function toast(msg, type) {
+    var el = $('#toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.className = 'toast show' + (type ? ' ' + type : '');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { el.className = 'toast' + (type ? ' ' + type : ''); }, 3400);
+  }
+
+  // 触发浏览器下载（Blob → 临时 <a>）
+  function downloadBlob(blob, filename) {
+    var url = URL.createObjectURL(blob);
+    var a = document.createElement('a');
+    a.href = url;
+    a.download = filename || 'download';
+    a.style.display = 'none';
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      try { a.remove(); } catch (e) {}
+      URL.revokeObjectURL(url);
+    }, 2000);
+  }
+
+  // 第三方库路径（相对当前页面，兼容 GitHub Pages 子路径）
+  // 标准布局：vendor/pdf-lib.min.js、vendor/jszip.min.js、vendor/pdfjs/{pdf.min.js, pdf.worker.min.js, cmaps/, standard_fonts/}
+  // 平铺布局：上传时如果把 vendor 里的文件直接拖到了仓库根目录，库文件和 *.bcmap 都在根目录、standard_fonts/ 也在根目录
+  // 下面两个变量由 ensureLibs() 自动探测后更新，默认按标准布局
+  var PDFJS_LAYOUT = 'nested';
+  var PDFJS_BASE = new URL('vendor/pdfjs/', window.location.href).href;
+  function pdfjsOptions(data) {
+    return {
+      data: data,
+      cMapUrl: PDFJS_LAYOUT === 'flat' ? PDFJS_BASE : PDFJS_BASE + 'cmaps/',
+      cMapPacked: true,
+      standardFontDataUrl: PDFJS_BASE + 'standard_fonts/',
+    };
+  }
+
+  function friendlyPdfError(err) {
+    var s = String((err && (err.name + ' ' + err.message)) || err || '');
+    if (/encrypt|password/i.test(s)) return 'PDF 已加密，需要密码才能处理';
+    if (/Invalid PDF|No PDF header|Missing PDF/i.test(s)) return '不是有效的 PDF 文件，或文件已损坏';
+    return (err && err.message) || '文件无法读取';
+  }
+
+  // 等待浏览器完成一次重绘（用于长时间任务中刷新进度文字）
+  function nextFrame() {
+    return new Promise(function (resolve) { setTimeout(resolve, 0); });
+  }
+
+  // ======================================================================
+  // 一、站点部分
+  // ======================================================================
+
+  // 推导仓库信息：配置优先，其次根据 GitHub Pages 域名 / 路径自动识别
+  function detectRepo() {
+    var cfg = window.SITE_CONFIG || {};
+    if (cfg.repo && cfg.repo.owner && cfg.repo.repo) {
+      return { owner: String(cfg.repo.owner).trim(), repo: String(cfg.repo.repo).trim() };
+    }
+    var host = window.location.hostname || '';
+    if (/\.github\.io$/i.test(host)) {
+      var owner = host.split('.')[0];
+      var seg = window.location.pathname.split('/').filter(Boolean)[0];
+      if (seg) {
+        var repo = seg;
+        try { repo = decodeURIComponent(seg); } catch (e) {}
+        return { owner: owner, repo: repo };
+      }
+    }
+    return null;
+  }
+
+  function initSiteLinks() {
+    var cfg = window.SITE_CONFIG || {};
+    var repo = detectRepo();
+    var asset = cfg.assetName || 'ImageLayoutTool-win64.exe';
+
+    // 下载地址：自定义链接 > Releases 最新版附件
+    var downloadUrl = cfg.downloadUrl || (repo
+      ? 'https://github.com/' + repo.owner + '/' + repo.repo + '/releases/latest/download/' + encodeURIComponent(asset)
+      : '');
+    var githubUrl = repo ? 'https://github.com/' + repo.owner + '/' + repo.repo : '';
+
+    $$('.js-download-win').forEach(function (a) {
+      if (downloadUrl) {
+        a.href = downloadUrl;
+        a.setAttribute('rel', 'noopener');
+      } else if (a.id === 'btnDownloadWin') {
+        // 没有可用下载地址时给出明确提示（Hero 里的按钮则保留滚动到下载区）
+        a.addEventListener('click', function (e) {
+          e.preventDefault();
+          toast('还没有配置下载地址：请编辑 assets/config.js 填写仓库信息或下载链接', 'warn');
+        });
+      }
+    });
+
+    if (githubUrl) {
+      ['#btnGithub', '#navGithub', '#footGithub'].forEach(function (sel) {
+        var el = $(sel);
+        if (el) el.href = githubUrl;
+      });
+      var footPages = $('#footPages');
+      if (footPages) footPages.href = githubUrl + '#readme';
+    }
+
+    // 「推荐你的设备」标签：Windows 系统显示在桌面版卡片上
+    var reco = $('#recoWin');
+    if (reco && /Windows/i.test(navigator.userAgent || '')) reco.hidden = false;
+  }
+
+  // 右下角「支持作者」二维码卡片
+  //  · 点击 × 收起为右下角小胶囊「♥ 支持作者」，点击小胶囊再次展开
+  //  · 小屏默认收起为小胶囊
+  //  · 桌面端自动避让：当二维码卡片会挡住「在线工具卡 / 下载卡片」时自动收起，不遮挡按钮
+  function initSupportCard() {
+    var card = $('#supportCard');
+    var fab = $('#supportFab');
+    var closeBtn = $('#supportClose');
+    if (!card || !fab) return;
+
+    var userTouched = false; // 用户手动收起 / 展开后，不再自动切换
+    var small = false;
+    try { small = window.matchMedia('(max-width: 760px)').matches; } catch (e) {}
+
+    function measure() {
+      if (!card.hidden) {
+        var r = card.getBoundingClientRect();
+        if (r.width > 0) card._w = r.width;
+        if (r.height > 0) card._h = r.height;
+      }
+    }
+    function collapse(byUser) {
+      if (byUser) userTouched = true;
+      card.hidden = true;
+      fab.hidden = false;
+    }
+    function expand(byUser) {
+      if (byUser) userTouched = true;
+      card.hidden = false;
+      fab.hidden = true;
+    }
+
+    closeBtn && closeBtn.addEventListener('click', function () { collapse(true); });
+    fab.addEventListener('click', function () { expand(true); });
+
+    // 首屏入场动画播完后移除标记，避免之后每次显示都重播
+    setTimeout(function () { card.classList.remove('intro'); }, 1300);
+
+    if (small) { collapse(false); return; }
+
+    var avoidEls = $$('#toolCard, .dl-grid');
+    function avoid() {
+      if (userTouched || small || !avoidEls.length) return;
+      measure();
+      var w = card._w || 236;
+      var h = card._h || 380;
+      var vw = window.innerWidth;
+      var vh = window.innerHeight;
+      // 固定右下角卡片占据的区域（外扩 28px 安全边距）
+      var x0 = vw - 20 - w - 28;
+      var y0 = vh - 20 - h - 28;
+      var hit = false;
+      for (var i = 0; i < avoidEls.length; i++) {
+        var r = avoidEls[i].getBoundingClientRect();
+        if (r.width > 0 && r.height > 0 && r.right > x0 && r.bottom > y0 && r.top < vh && r.bottom > 0) {
+          hit = true;
+          break;
+        }
+      }
+      if (hit && !card.hidden) collapse(false);
+      else if (!hit && card.hidden) expand(false);
+    }
+    window.addEventListener('scroll', avoid, { passive: true });
+    window.addEventListener('resize', avoid);
+    // 等首屏布局稳定后再判断一次
+    setTimeout(avoid, 350);
+    setTimeout(avoid, 1000);
+    avoid();
+  }
+
+  // 三个功能页签切换
+  var TAB_NOTES = {
+    layout: 'A4 横向 · 2 / 3 / 4 张每页',
+    merge: '原样合并 · 保留文字与清晰度',
+    split: '每页拆分 / 按页码范围分组',
+  };
+  function initTabs() {
+    var tabs = $$('.tool-tab');
+    tabs.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var key = btn.dataset.tab;
+        tabs.forEach(function (b) {
+          var on = b === btn;
+          b.classList.toggle('active', on);
+          b.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        $$('.tool-panel').forEach(function (p) {
+          var on = p.dataset.panel === key;
+          p.classList.toggle('active', on);
+          p.hidden = !on;
+        });
+        var note = $('#toolTabNote');
+        if (note) note.textContent = TAB_NOTES[key] || '';
+      });
+    });
+  }
+
+  // ======================================================================
+  // 二、图片排版
+  // ======================================================================
+  var layout = { items: [], perPage: 2, busy: false };
+
+  // 读取图片的像素尺寸
+  function imageDims(file) {
+    if (window.createImageBitmap) {
+      return createImageBitmap(file).then(function (bmp) {
+        var d = { w: bmp.width, h: bmp.height };
+        if (bmp.close) bmp.close();
+        return d;
+      }).catch(function () { return imageDimsByTag(file); });
+    }
+    return imageDimsByTag(file);
+  }
+  function imageDimsByTag(file) {
+    return new Promise(function (resolve, reject) {
+      var url = URL.createObjectURL(file);
+      var img = new Image();
+      img.onload = function () {
+        var d = { w: img.naturalWidth, h: img.naturalHeight };
+        URL.revokeObjectURL(url);
+        resolve(d);
+      };
+      img.onerror = function () {
+        URL.revokeObjectURL(url);
+        reject(new Error('图片无法读取'));
+      };
+      img.src = url;
+    });
+  }
+
+  function imageKind(file) {
+    var n = (file.name || '').toLowerCase();
+    var t = (file.type || '').toLowerCase();
+    if (t === 'image/jpeg' || /\.(jpe?g)$/.test(n)) return 'jpeg';
+    if (t === 'image/png' || /\.png$/.test(n)) return 'png';
+    return 'other';
+  }
+
+  function revokeLayoutItems(items) {
+    items.forEach(function (it) {
+      if (it.thumbUrl) { try { URL.revokeObjectURL(it.thumbUrl); } catch (e) {} }
+    });
+  }
+
+  // 把一个 PDF 的每一页渲染成 PNG，当作图片条目（和桌面版「PDF 页按图片排」一致）
+  function pdfFileToImageItems(file, onProgress) {
+    return file.arrayBuffer().then(function (buf) {
+      var bytes = new Uint8Array(buf);
+      return pdfjsLib.getDocument(pdfjsOptions(bytes.slice())).promise;
+    }).then(function (doc) {
+      var items = [];
+      var chain = Promise.resolve();
+      for (var i = 1; i <= doc.numPages; i++) {
+        (function (pageNo) {
+          chain = chain.then(function () {
+            onProgress && onProgress(pageNo, doc.numPages);
+            return doc.getPage(pageNo);
+          }).then(function (page) {
+            var vp1 = page.getViewport({ scale: 1 });
+            var maxSide = Math.max(vp1.width, vp1.height);
+            var scale = Math.max(0.4, Math.min(2.2, 4200 / maxSide));
+            var vp = page.getViewport({ scale: scale });
+            var canvas = document.createElement('canvas');
+            canvas.width = Math.ceil(vp.width);
+            canvas.height = Math.ceil(vp.height);
+            var ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            return page.render({ canvasContext: ctx, viewport: vp }).promise.then(function () {
+              return new Promise(function (resolve, reject) {
+                canvas.toBlob(function (blob) {
+                  if (!blob) { reject(new Error('PDF 页面转换失败')); return; }
+                  blob.arrayBuffer().then(function (b) {
+                    var png = new Uint8Array(b);
+                    items.push({
+                      id: uid(),
+                      name: file.name + ' · 第 ' + pageNo + ' 页',
+                      kind: 'image',
+                      fromPdf: true,
+                      bytes: png,
+                      mime: 'image/png',
+                      width: canvas.width,
+                      height: canvas.height,
+                      size: png.byteLength,
+                      thumbUrl: URL.createObjectURL(blob),
+                    });
+                    canvas.width = 0;
+                    canvas.height = 0;
+                    resolve();
+                  }, reject);
+                }, 'image/png');
+              });
+            });
+          });
+        })(i);
+      }
+      return chain.then(function () {
+        try { doc.destroy(); } catch (e) {}
+        return items;
+      });
+    });
+  }
+
+  function layoutSetStatus(msg) {
+    var el = $('#layoutStatus');
+    if (el) el.textContent = msg;
+  }
+
+  function refreshLayout() {
+    var items = layout.items;
+    var box = $('#layoutListBox');
+    var list = $('#layoutList');
+    box.hidden = items.length === 0;
+
+    $('#layoutCount').textContent = '已添加 ' + items.length + ' 张';
+    list.innerHTML = items.map(function (it, i) {
+      return '' +
+        '<div class="file-row" data-id="' + it.id + '" role="listitem">' +
+          '<span class="row-idx">' + pad2(i + 1) + '</span>' +
+          '<span class="row-thumb"><img src="' + it.thumbUrl + '" alt="" loading="lazy"></span>' +
+          '<div class="row-main">' +
+            '<div class="row-name" title="' + esc(it.name) + '">' + esc(it.name) + '</div>' +
+            '<div class="row-sub">' + it.width + ' × ' + it.height + ' 像素' + (it.fromPdf ? ' · 来自 PDF' : ' · ' + fmtSize(it.size)) + '</div>' +
+          '</div>' +
+          '<div class="row-actions">' +
+            '<button class="icon-act" type="button" data-act="up" title="上移"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button class="icon-act" type="button" data-act="down" title="下移"' + (i === items.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button class="icon-act danger" type="button" data-act="del" title="移除">×</button>' +
+          '</div>' +
+        '</div>';
+    }).join('');
+
+    var pages = items.length ? Math.ceil(items.length / layout.perPage) : 0;
+    $('#layoutEstimate').textContent = items.length
+      ? items.length + ' 张 · 预计 ' + pages + ' 页（每页 ' + layout.perPage + ' 张）'
+      : '还没有添加文件';
+
+    var disabled = items.length === 0 || layout.busy;
+    $('#layoutGenerate').disabled = disabled;
+    $('#layoutPreview').disabled = disabled;
+    if (!layout.busy) {
+      $('#layoutGenerate').textContent = '生成 PDF';
+      $('#layoutPreview').textContent = '预览排版';
+    }
+  }
+
+  // 添加队列：连续多次选择 / 拖入文件时依次处理，不丢文件
+  var layoutQueue = [];
+  var layoutProcessing = false;
+
+  function addLayoutFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return Promise.resolve();
+    return new Promise(function (resolve) {
+      layoutQueue.push({ files: files, resolve: resolve });
+      pumpLayoutQueue();
+    });
+  }
+
+  function pumpLayoutQueue() {
+    if (layoutProcessing || !layoutQueue.length) return;
+    if (layout.busy) { setTimeout(pumpLayoutQueue, 160); return; } // 正在生成 PDF，稍后再处理
+    var job = layoutQueue.shift();
+    layoutProcessing = true;
+    layout.busy = true;
+    refreshLayout();
+    processLayoutFiles(job.files).then(function () { job.resolve(); }, function () { job.resolve(); }).then(function () {
+      layoutProcessing = false;
+      layout.busy = false;
+      refreshLayout();
+      pumpLayoutQueue();
+    });
+  }
+
+  // 把一批图片 / PDF 读入排版列表
+  function processLayoutFiles(files) {
+    var imgs = [], pdfs = [], skipped = [];
+    files.forEach(function (f) {
+      if (isPdfFile(f)) pdfs.push(f);
+      else if (isImageFile(f)) imgs.push(f);
+      else skipped.push(f.name || '未知文件');
+    });
+    if (!imgs.length && !pdfs.length) {
+      toast('只支持 PNG / JPG / WebP / BMP / GIF 图片和 PDF 文件', 'warn');
+      return Promise.resolve();
+    }
+
+    layoutSetStatus('正在读取文件…');
+
+    var addedCount = 0;
+    var chain = Promise.resolve();
+
+    imgs.forEach(function (f) {
+      chain = chain.then(function () {
+        layoutSetStatus('正在读取图片：' + f.name);
+        return imageDims(f).then(function (d) {
+          layout.items.push({
+            id: uid(),
+            name: f.name,
+            kind: 'image',
+            file: f,
+            size: f.size,
+            width: d.w,
+            height: d.h,
+            thumbUrl: URL.createObjectURL(f),
+            _bytes: null,
+            _pngBytes: null,
+          });
+          addedCount++;
+          refreshLayout();
+        }).catch(function (e) {
+          console.warn('读取图片失败', f.name, e);
+          skipped.push(f.name);
+        });
+      });
+    });
+
+    pdfs.forEach(function (f) {
+      chain = chain.then(function () {
+        return pdfFileToImageItems(f, function (no, total) {
+          layoutSetStatus('正在读取 PDF：' + f.name + '（第 ' + no + ' / ' + total + ' 页）');
+        }).then(function (newItems) {
+          if (!newItems.length) { skipped.push(f.name); return; }
+          Array.prototype.push.apply(layout.items, newItems);
+          addedCount += newItems.length;
+          refreshLayout();
+        }).catch(function (e) {
+          console.warn('读取 PDF 失败', f.name, e);
+          skipped.push(f.name);
+          toast('「' + f.name + '」无法读取：' + friendlyPdfError(e), 'err');
+        });
+      });
+    });
+
+    return chain.then(function () {
+      if (addedCount) {
+        var pages = Math.ceil(layout.items.length / layout.perPage);
+        layoutSetStatus('已添加 ' + layout.items.length + ' 张，预计输出 ' + pages + ' 页' +
+          (skipped.length ? '（已跳过 ' + skipped.length + ' 个不支持的文件）' : ''));
+      } else {
+        layoutSetStatus('没有添加任何文件' + (skipped.length ? '（不支持的文件类型）' : ''));
+      }
+      if (skipped.length) toast('已跳过 ' + skipped.length + ' 个不支持或无法读取的文件：' + skipped.slice(0, 2).join('、') + (skipped.length > 2 ? ' 等' : ''), 'warn');
+    });
+  }
+
+  // 把排版列表里的任意一张图变成 pdf-lib 可嵌入的对象（并缓存转码结果）
+  function getEmbeddableImage(pdfDoc, item) {
+    var embedPng = pdfDoc.embedPng.bind(pdfDoc);
+    var embedJpg = pdfDoc.embedJpg.bind(pdfDoc);
+
+    // 1) PDF 页渲染得到的 PNG
+    if (item.bytes) {
+      return embedPng(item.bytes).then(function (ref) {
+        return { ref: ref, width: item.width, height: item.height };
+      });
+    }
+
+    // 2) 普通图片文件：JPG / PNG 直接嵌入（速度快、质量无损）
+    return Promise.resolve().then(function () {
+      if (!item._bytes) {
+        return item.file.arrayBuffer().then(function (b) { item._bytes = new Uint8Array(b); });
+      }
+    }).then(function () {
+      if (item.kind === 'jpeg') {
+        return embedJpg(item._bytes).then(function (ref) {
+          return { ref: ref, width: item.width, height: item.height };
+        }).catch(function () { return toPng(); });
+      }
+      if (item.kind === 'png' && !item._forcePng) {
+        return embedPng(item._bytes).then(function (ref) {
+          return { ref: ref, width: item.width, height: item.height };
+        }).catch(function () { item._forcePng = true; return toPng(); });
+      }
+      return toPng();
+    });
+
+    // 3) 其他格式（WebP / BMP / GIF）或异常文件：浏览器解码后用 canvas 转成 PNG
+    function toPng() {
+      if (item._pngBytes) {
+        return embedPng(item._pngBytes).then(function (ref) {
+          return { ref: ref, width: item.width, height: item.height };
+        });
+      }
+      return decodeToCanvas(item.file).then(function (canvas) {
+        return new Promise(function (resolve, reject) {
+          canvas.toBlob(function (blob) {
+            if (!blob) { reject(new Error('图片转换失败：' + item.name)); return; }
+            blob.arrayBuffer().then(function (b) {
+              item._pngBytes = new Uint8Array(b);
+              item.width = canvas.width;
+              item.height = canvas.height;
+              canvas.width = 0;
+              canvas.height = 0;
+              resolve();
+            }, reject);
+          }, 'image/png');
+        });
+      }).then(function () {
+        return embedPng(item._pngBytes).then(function (ref) {
+          return { ref: ref, width: item.width, height: item.height };
+        });
+      });
+    }
+  }
+
+  function decodeToCanvas(file) {
+    var decode = window.createImageBitmap
+      ? createImageBitmap(file)
+      : new Promise(function (resolve, reject) {
+          var url = URL.createObjectURL(file);
+          var img = new Image();
+          img.onload = function () { resolve(img); setTimeout(function () { URL.revokeObjectURL(url); }, 100); };
+          img.onerror = function () { URL.revokeObjectURL(url); reject(new Error('图片无法解码')); };
+          img.src = url;
+        });
+    return decode.then(function (src) {
+      var w = src.width || src.naturalWidth;
+      var h = src.height || src.naturalHeight;
+      var canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      var ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(src, 0, 0);
+      if (src.close) src.close();
+      return canvas;
+    });
+  }
+
+  // 排版并生成 PDF（A4 横向，每页 2/3/4 栏，原比例居中，白底）
+  async function buildLayoutPdf(items, perPage, onProgress) {
+    var PDFDocument = window.PDFLib.PDFDocument;
+    var pdf = await PDFDocument.create();
+    pdf.setTitle('图片排版');
+    pdf.setAuthor('图片排版工具');
+    pdf.setSubject('每页 ' + perPage + ' 张 · A4 横向');
+    pdf.setCreator('图片排版工具 网页版');
+
+    var innerW = (297 - 2 * MARGIN_X) * MM;
+    var innerH = (210 - 2 * MARGIN_Y) * MM;
+    var cellW = innerW / perPage;
+    var totalPages = Math.ceil(items.length / perPage);
+    var availW = cellW - 2 * PAD_X * MM;
+    var availH = innerH - 2 * PAD_Y * MM;
+
+    for (var p = 0; p < totalPages; p++) {
+      var page = pdf.addPage([PAGE_W, PAGE_H]);
+      for (var k = 0; k < perPage; k++) {
+        var idx = p * perPage + k;
+        if (idx >= items.length) break;
+        onProgress && onProgress(idx + 1, items.length);
+        await nextFrame();
+        var img = await getEmbeddableImage(pdf, items[idx]);
+        var scale = Math.min(availW / img.width, availH / img.height);
+        var w = img.width * scale;
+        var h = img.height * scale;
+        var cellX = MARGIN_X * MM + k * cellW;
+        var x = cellX + (cellW - w) / 2;
+        var y = MARGIN_Y * MM + (innerH - h) / 2;
+        page.drawImage(img.ref, { x: x, y: y, width: w, height: h });
+      }
+    }
+
+    return await pdf.save();
+  }
+
+  // mode: 'download'（生成并下载）| 'preview'（仅预览，不下载）
+  function runLayout(mode) {
+    if (layout.busy) return;
+    if (!layout.items.length) { toast('请先添加图片或 PDF', 'warn'); return; }
+
+    layout.busy = true;
+    refreshLayout();
+    $('#layoutGenerate').textContent = '生成中…';
+    $('#layoutPreview').textContent = '处理中…';
+    var itemCount = layout.items.length;
+    var perPage = layout.perPage;
+    var pages = Math.ceil(itemCount / perPage);
+    layoutSetStatus('正在生成 PDF…');
+
+    buildLayoutPdf(layout.items, perPage, function (done, total) {
+      layoutSetStatus('正在生成 PDF：' + done + ' / ' + total + ' 张…');
+    }).then(function (bytes) {
+      var fileName = '图片排版.pdf';
+      layoutSetStatus('已生成：共 ' + itemCount + ' 张，输出 ' + pages + ' 页' + (mode === 'download' ? '，已开始下载' : ''));
+      openPreview([{ name: fileName, downloadName: fileName, bytes: bytes }], {});
+      if (mode === 'download') {
+        downloadBlob(new Blob([bytes], { type: 'application/pdf' }), fileName);
+        toast('已生成并开始下载：' + fileName + '（' + pages + ' 页）', 'ok');
+      }
+    }).catch(function (err) {
+      console.error(err);
+      layoutSetStatus('生成失败：' + friendlyPdfError(err));
+      toast('生成失败：' + friendlyPdfError(err), 'err');
+    }).then(function () {
+      layout.busy = false;
+      refreshLayout();
+    });
+  }
+
+  function initLayout() {
+    var imgInput = $('#layoutImgInput');
+    var pdfInput = $('#layoutPdfInput');
+
+    $('#layoutPickImg').addEventListener('click', function (e) { e.stopPropagation(); imgInput.click(); });
+    $('#layoutPickPdf').addEventListener('click', function (e) { e.stopPropagation(); pdfInput.click(); });
+    imgInput.addEventListener('change', function () {
+      addLayoutFiles(imgInput.files);
+      imgInput.value = '';
+    });
+    pdfInput.addEventListener('change', function () {
+      addLayoutFiles(pdfInput.files);
+      pdfInput.value = '';
+    });
+    // 点击拖拽区空白处 → 选择图片
+    $('#layoutDrop').addEventListener('click', function (e) {
+      if (e.target.closest('button')) return;
+      imgInput.click();
+    });
+
+    // 每页张数
+    $$('#layoutPer button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (layout.busy) return;
+        layout.perPage = parseInt(b.dataset.per, 10) || 2;
+        $$('#layoutPer button').forEach(function (x) { x.classList.toggle('active', x === b); });
+        refreshLayout();
+        if (layout.items.length) {
+          var pages = Math.ceil(layout.items.length / layout.perPage);
+          layoutSetStatus('每页 ' + layout.perPage + ' 张，共 ' + layout.items.length + ' 张，预计输出 ' + pages + ' 页');
+        }
+      });
+    });
+
+    // 列表操作：上移 / 下移 / 移除
+    $('#layoutList').addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-act]');
+      if (!btn || layout.busy) return;
+      var row = btn.closest('.file-row');
+      var idx = -1;
+      for (var i = 0; i < layout.items.length; i++) {
+        if (layout.items[i].id === row.dataset.id) { idx = i; break; }
+      }
+      if (idx < 0) return;
+      var act = btn.dataset.act;
+      if (act === 'del') {
+        revokeLayoutItems([layout.items[idx]]);
+        layout.items.splice(idx, 1);
+      } else if (act === 'up' && idx > 0) {
+        var up = layout.items.splice(idx, 1)[0];
+        layout.items.splice(idx - 1, 0, up);
+      } else if (act === 'down' && idx < layout.items.length - 1) {
+        var down = layout.items.splice(idx, 1)[0];
+        layout.items.splice(idx + 1, 0, down);
+      }
+      refreshLayout();
+      if (layout.items.length) {
+        layoutSetStatus('已添加 ' + layout.items.length + ' 张，预计输出 ' + Math.ceil(layout.items.length / layout.perPage) + ' 页');
+      } else {
+        layoutSetStatus('请添加图片或 PDF 开始排版（默认 2 张每页：左图右空）');
+      }
+    });
+
+    $('#layoutClear').addEventListener('click', function () {
+      if (layout.busy) return;
+      revokeLayoutItems(layout.items);
+      layout.items = [];
+      refreshLayout();
+      layoutSetStatus('已清空。请添加图片或 PDF 开始排版（默认 2 张每页：左图右空）');
+    });
+
+    $('#layoutGenerate').addEventListener('click', function () { runLayout('download'); });
+    $('#layoutPreview').addEventListener('click', function () { runLayout('preview'); });
+
+    refreshLayout();
+  }
+
+  // ======================================================================
+  // 三、PDF 合并
+  // ======================================================================
+  var merge = { items: [], busy: false };
+
+  function mergeSetStatus(msg) {
+    var el = $('#mergeStatus');
+    if (el) el.textContent = msg;
+  }
+
+  function refreshMerge() {
+    var items = merge.items;
+    var box = $('#mergeListBox');
+    var list = $('#mergeList');
+    box.hidden = items.length === 0;
+
+    $('#mergeCount').textContent = '已添加 ' + items.length + ' 个 PDF';
+    list.innerHTML = items.map(function (it, i) {
+      return '' +
+        '<div class="file-row" data-id="' + it.id + '" role="listitem">' +
+          '<span class="row-idx">' + pad2(i + 1) + '</span>' +
+          '<span class="file-ico pdf">PDF</span>' +
+          '<div class="row-main">' +
+            '<div class="row-name" title="' + esc(it.name) + '">' + esc(it.name) + '</div>' +
+            '<div class="row-sub">共 ' + it.pages + ' 页</div>' +
+          '</div>' +
+          '<div class="row-meta">' + fmtSize(it.size) + '</div>' +
+          '<div class="row-actions">' +
+            '<button class="icon-act" type="button" data-act="up" title="上移"' + (i === 0 ? ' disabled' : '') + '>↑</button>' +
+            '<button class="icon-act" type="button" data-act="down" title="下移"' + (i === items.length - 1 ? ' disabled' : '') + '>↓</button>' +
+            '<button class="icon-act danger" type="button" data-act="del" title="移除">×</button>' +
+          '</div>' +
+        '</div>';
+    }).join('');
+
+    var totalPages = items.reduce(function (s, it) { return s + it.pages; }, 0);
+    $('#mergeEstimate').textContent = items.length
+      ? '共 ' + items.length + ' 个 PDF · 合计 ' + totalPages + ' 页'
+      : '还没有添加 PDF';
+
+    var disabled = items.length < 2 || merge.busy;
+    $('#mergePreview').disabled = disabled;
+    $('#mergeRun').disabled = disabled;
+    if (!merge.busy) {
+      $('#mergePreview').textContent = '预览合并';
+      $('#mergeRun').textContent = '合并并下载';
+    }
+  }
+
+  // 添加队列：连续多次选择 / 拖入 PDF 时依次处理，不丢文件
+  var mergeQueue = [];
+  var mergeProcessing = false;
+
+  function addMergeFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return Promise.resolve();
+    return new Promise(function (resolve) {
+      mergeQueue.push({ files: files, resolve: resolve });
+      pumpMergeQueue();
+    });
+  }
+
+  function pumpMergeQueue() {
+    if (mergeProcessing || !mergeQueue.length) return;
+    if (merge.busy) { setTimeout(pumpMergeQueue, 160); return; } // 正在合并，稍后再处理
+    var job = mergeQueue.shift();
+    mergeProcessing = true;
+    merge.busy = true;
+    refreshMerge();
+    processMergeFiles(job.files).then(function () { job.resolve(); }, function () { job.resolve(); }).then(function () {
+      mergeProcessing = false;
+      merge.busy = false;
+      refreshMerge();
+      pumpMergeQueue();
+    });
+  }
+
+  function processMergeFiles(files) {
+    var pdfs = files.filter(isPdfFile);
+    var ignored = files.length - pdfs.length;
+    if (!pdfs.length) {
+      toast('PDF 合并只接受 .pdf 文件', 'warn');
+      return Promise.resolve();
+    }
+
+    var added = 0;
+    var chain = Promise.resolve();
+
+    pdfs.forEach(function (f) {
+      chain = chain.then(function () {
+        mergeSetStatus('正在读取：' + f.name + ' …');
+        return f.arrayBuffer().then(function (buf) {
+          var bytes = new Uint8Array(buf);
+          return window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false })
+            .then(function (doc) {
+              var pages = doc.getPageCount();
+              if (!pages) throw new Error('该 PDF 是空文件（0 页）');
+              merge.items.push({ id: uid(), name: f.name, size: f.size, pages: pages, bytes: bytes });
+              added++;
+              refreshMerge();
+            });
+        }).catch(function (e) {
+          console.warn('读取 PDF 失败', f.name, e);
+          toast('「' + f.name + '」无法读取：' + friendlyPdfError(e), 'err');
+        });
+      });
+    });
+
+    return chain.then(function () {
+      if (added) {
+        var totalPages = merge.items.reduce(function (s, it) { return s + it.pages; }, 0);
+        mergeSetStatus('已添加 ' + added + ' 个 PDF' +
+          (merge.items.length >= 2 ? '，合计 ' + totalPages + ' 页，可以预览或合并' : '，再添加 1 个 PDF 即可合并') +
+          (ignored ? '；已忽略 ' + ignored + ' 个非 PDF 文件' : ''));
+      } else {
+        mergeSetStatus('没有添加任何 PDF');
+      }
+      if (ignored) toast('已忽略 ' + ignored + ' 个非 PDF 文件（合并只接受 .pdf）', 'warn');
+    });
+  }
+
+  // 按列表顺序原样合并（保留页面原有内容与矢量文字）
+  async function buildMergedPdf(items, onProgress) {
+    var PDFDocument = window.PDFLib.PDFDocument;
+    var out = await PDFDocument.create();
+
+    for (var i = 0; i < items.length; i++) {
+      onProgress && onProgress(i + 1, items.length);
+      await nextFrame();
+      var src;
+      try {
+        src = await PDFDocument.load(items[i].bytes, { ignoreEncryption: true, updateMetadata: false });
+      } catch (e) {
+        throw new Error('「' + items[i].name + '」无法读取：' + friendlyPdfError(e));
+      }
+      var pages = await out.copyPages(src, src.getPageIndices());
+      pages.forEach(function (p) { out.addPage(p); });
+    }
+
+    out.setTitle('合并结果');
+    out.setAuthor('图片排版工具');
+    out.setCreator('图片排版工具 网页版');
+    return await out.save();
+  }
+
+  function runMerge(mode) {
+    if (merge.busy) return;
+    if (merge.items.length < 2) { toast('请至少添加 2 个 PDF 再合并', 'warn'); return; }
+
+    merge.busy = true;
+    refreshMerge();
+    $('#mergePreview').textContent = '处理中…';
+    $('#mergeRun').textContent = '合并中…';
+    var items = merge.items.slice();
+    var totalPages = items.reduce(function (s, it) { return s + it.pages; }, 0);
+    mergeSetStatus('正在合并 ' + items.length + ' 个 PDF…');
+
+    buildMergedPdf(items, function (done, total) {
+      mergeSetStatus('正在合并：' + done + ' / ' + total + ' …');
+    }).then(function (bytes) {
+      var fileName = '合并结果.pdf';
+      openPreview([{ name: mode === 'preview' ? '合并预览（按列表顺序）' : fileName, downloadName: fileName, bytes: bytes }], {});
+      if (mode === 'download') {
+        downloadBlob(new Blob([bytes], { type: 'application/pdf' }), fileName);
+        mergeSetStatus('合并完成：' + items.length + ' 个 PDF → ' + totalPages + ' 页，已开始下载 ' + fileName);
+        toast('已合并并开始下载：' + fileName + '（' + totalPages + ' 页）', 'ok');
+      } else {
+        mergeSetStatus('已按列表顺序临时合并（共 ' + totalPages + ' 页），正在预览；关闭预览后不会保存文件');
+      }
+    }).catch(function (err) {
+      console.error(err);
+      mergeSetStatus('合并失败：' + friendlyPdfError(err));
+      toast('合并失败：' + friendlyPdfError(err), 'err');
+    }).then(function () {
+      merge.busy = false;
+      refreshMerge();
+    });
+  }
+
+  function initMerge() {
+    var input = $('#mergeInput');
+    $('#mergePick').addEventListener('click', function (e) { e.stopPropagation(); input.click(); });
+    input.addEventListener('change', function () {
+      addMergeFiles(input.files);
+      input.value = '';
+    });
+    $('#mergeDrop').addEventListener('click', function (e) {
+      if (e.target.closest('button')) return;
+      input.click();
+    });
+
+    $('#mergeList').addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-act]');
+      if (!btn || merge.busy) return;
+      var row = btn.closest('.file-row');
+      var idx = -1;
+      for (var i = 0; i < merge.items.length; i++) {
+        if (merge.items[i].id === row.dataset.id) { idx = i; break; }
+      }
+      if (idx < 0) return;
+      var act = btn.dataset.act;
+      if (act === 'del') {
+        merge.items.splice(idx, 1);
+      } else if (act === 'up' && idx > 0) {
+        var up = merge.items.splice(idx, 1)[0];
+        merge.items.splice(idx - 1, 0, up);
+      } else if (act === 'down' && idx < merge.items.length - 1) {
+        var down = merge.items.splice(idx, 1)[0];
+        merge.items.splice(idx + 1, 0, down);
+      }
+      refreshMerge();
+      if (merge.items.length) {
+        var totalPages = merge.items.reduce(function (s, it) { return s + it.pages; }, 0);
+        mergeSetStatus('已添加 ' + merge.items.length + ' 个 PDF，合计 ' + totalPages + ' 页' +
+          (merge.items.length >= 2 ? '，可以预览或合并' : '，再添加 1 个 PDF 即可合并'));
+      } else {
+        mergeSetStatus('按照列表从上到下的顺序合并，可用每行的 ↑ ↓ 调整顺序；双击某行可预览该文件');
+      }
+    });
+
+    // 双击某行 → 预览单个 PDF
+    $('#mergeList').addEventListener('dblclick', function (e) {
+      var row = e.target.closest('.file-row');
+      if (!row) return;
+      var it = null;
+      for (var i = 0; i < merge.items.length; i++) {
+        if (merge.items[i].id === row.dataset.id) { it = merge.items[i]; break; }
+      }
+      if (!it) return;
+      openPreview([{ name: it.name, downloadName: it.name, bytes: it.bytes }], {});
+    });
+
+    $('#mergeClear').addEventListener('click', function () {
+      if (merge.busy) return;
+      merge.items = [];
+      refreshMerge();
+      mergeSetStatus('已清空。按照列表从上到下的顺序合并，可用每行的 ↑ ↓ 调整顺序；双击某行可预览该文件');
+    });
+
+    $('#mergePreview').addEventListener('click', function () { runMerge('preview'); });
+    $('#mergeRun').addEventListener('click', function () { runMerge('download'); });
+
+    refreshMerge();
+  }
+
+  // ======================================================================
+  // 四、PDF 拆分
+  // ======================================================================
+  var split = { src: null, mode: 'each', busy: false };
+
+  function splitSetStatus(msg) {
+    var el = $('#splitStatus');
+    if (el) el.textContent = msg;
+  }
+
+  // 与桌面版 parse_page_ranges 保持一致的解析规则与提示文案
+  function parseRanges(spec, total) {
+    var text = String(spec == null ? '' : spec).trim();
+    if (!text) throw new Error('请输入页码范围，例如：1-3, 5, 8-10');
+    text = text.replace(/[，、；;\s]+/g, ',');
+    var tokens = text.split(',').filter(Boolean);
+    if (!tokens.length) throw new Error('请输入页码范围，例如：1-3, 5, 8-10');
+    tokens = tokens.map(function (t) { return t.replace(/[~～—–－至到]/g, '-'); });
+
+    var ranges = [];
+    tokens.forEach(function (t) {
+      var m = /^(\d+)(?:-(\d+))?$/.exec(t);
+      if (!m) throw new Error('页码格式不对：「' + t + '」。正确写法示例：1-3, 5, 8-10');
+      var a = parseInt(m[1], 10);
+      var b = m[2] ? parseInt(m[2], 10) : a;
+      if (a > b) throw new Error('范围「' + t + '」起止写反了（开始页不能大于结束页）');
+      if (a < 1 || b > total) throw new Error('范围「' + t + '」超出页数：该 PDF 共 ' + total + ' 页，页码范围应为 1~' + total);
+      ranges.push([a, b]);
+    });
+    return ranges;
+  }
+
+  function computeSplitGroups() {
+    var src = split.src;
+    if (!src) return null;
+    var stem = stripExt(src.name);
+    var width = String(src.pages).length;
+    if (split.mode === 'each') {
+      var each = [];
+      for (var i = 1; i <= src.pages; i++) {
+        each.push({ s: i, e: i, name: stem + '_第' + String(i).padStart(width, '0') + '页.pdf' });
+      }
+      return each;
+    }
+    var ranges = parseRanges($('#splitRanges').value, src.pages);
+    return ranges.map(function (r) {
+      var a = r[0], b = r[1];
+      return { s: a, e: b, name: a === b ? stem + '_第' + a + '页.pdf' : stem + '_第' + a + '-' + b + '页.pdf' };
+    });
+  }
+
+  function refreshSplitState() {
+    var runBtn = $('#splitRun');
+    var rangeInput = $('#splitRanges');
+    if (!split.src) {
+      runBtn.disabled = true;
+      runBtn.textContent = '开始拆分';
+      $('#splitEstimate').textContent = '请先选择要拆分的 PDF';
+      return;
+    }
+    if (split.busy) {
+      runBtn.disabled = true;
+      runBtn.textContent = '正在拆分…';
+      return;
+    }
+    runBtn.textContent = '开始拆分';
+    if (split.mode === 'ranges' && !rangeInput.value.trim()) {
+      rangeInput.classList.remove('invalid');
+      $('#splitEstimate').textContent = '请输入页码范围，例如：1-3, 4-6, 8';
+      runBtn.disabled = true;
+      return;
+    }
+    try {
+      var groups = computeSplitGroups();
+      rangeInput.classList.remove('invalid');
+      var preview = groups.slice(0, 4).map(function (g) {
+        return g.s === g.e ? '第 ' + g.s + ' 页' : '第 ' + g.s + '-' + g.e + ' 页';
+      }).join('、');
+      $('#splitEstimate').textContent = '将生成 ' + groups.length + ' 个 PDF' +
+        (groups.length ? '：' + preview + (groups.length > 4 ? ' 等' : '') : '');
+      runBtn.disabled = groups.length === 0;
+    } catch (e) {
+      rangeInput.classList.add('invalid');
+      $('#splitEstimate').textContent = '页码范围有误：' + e.message;
+      runBtn.disabled = true;
+    }
+  }
+
+  var splitLoadToken = 0;
+
+  function showSplitSource(file) {
+    if (!file) return Promise.resolve();
+    if (!isPdfFile(file)) {
+      toast('PDF 拆分只接受 .pdf 文件', 'warn');
+      return Promise.resolve();
+    }
+    var token = ++splitLoadToken; // 连续选择多个文件时，只保留最后一次
+    splitSetStatus('正在读取 PDF…');
+    return file.arrayBuffer().then(function (buf) {
+      var bytes = new Uint8Array(buf);
+      return window.PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false })
+        .catch(function (e) { throw new Error(friendlyPdfError(e)); })
+        .then(function (doc) {
+          if (token !== splitLoadToken) return;
+          var pages = doc.getPageCount();
+          if (!pages) throw new Error('该 PDF 是空文件（0 页）');
+          split.src = { name: file.name, size: file.size, bytes: bytes, pages: pages };
+          $('#splitFileName').textContent = file.name;
+          $('#splitFileInfo').textContent = '共 ' + pages + ' 页 · ' + fmtSize(file.size);
+          $('#splitFileCard').hidden = false;
+          $('#splitOptions').hidden = false;
+          $('#splitDrop').hidden = true;
+          splitSetStatus('请选择拆分方式后点击「开始拆分」');
+          refreshSplitState();
+        });
+    }).catch(function (e) {
+      if (token !== splitLoadToken) return;
+      console.warn('读取 PDF 失败', file.name, e);
+      split.src = null;
+      splitSetStatus('请选择要拆分的 PDF');
+      toast('无法读取「' + file.name + '」：' + friendlyPdfError(e), 'err');
+    });
+  }
+
+  function clearSplitSource() {
+    if (split.busy) return;
+    splitLoadToken++;
+    split.src = null;
+    $('#splitFileName').textContent = '';
+    $('#splitFileInfo').textContent = '';
+    $('#splitFileCard').hidden = true;
+    $('#splitOptions').hidden = true;
+    $('#splitDrop').hidden = false;
+    $('#splitRanges').value = '';
+    $('#splitRanges').classList.remove('invalid');
+    splitSetStatus('拆分完成后会弹出预览，并可一键打包下载全部结果');
+    refreshSplitState();
+  }
+
+  // 把多个产物打成一个 zip 下载（成功返回 true）
+  function saveZip(outputs, zipName) {
+    if (typeof window.JSZip === 'undefined') {
+      toast('打包组件未加载，无法生成 ZIP', 'err');
+      return Promise.resolve(false);
+    }
+    var zip = new window.JSZip();
+    outputs.forEach(function (o) { zip.file(o.downloadName || o.name, o.bytes); });
+    return zip.generateAsync({
+      type: 'blob',
+      compression: 'DEFLATE',
+      compressionOptions: { level: 6 },
+    }).then(function (blob) {
+      downloadBlob(blob, zipName);
+      return true;
+    }).catch(function (e) {
+      console.error(e);
+      toast('打包失败：' + (e.message || e), 'err');
+      return false;
+    });
+  }
+
+  async function runSplit() {
+    if (split.busy || !split.src) return;
+    var groups;
+    try {
+      groups = computeSplitGroups();
+      if (!groups || !groups.length) throw new Error('没有可拆分的页面');
+    } catch (e) {
+      toast(e.message, 'warn');
+      if (split.mode === 'ranges') {
+        $('#splitRanges').classList.add('invalid');
+        $('#splitRanges').focus();
+      }
+      return;
+    }
+
+    split.busy = true;
+    refreshSplitState();
+
+    var PDFDocument = window.PDFLib.PDFDocument;
+    var srcInfo = split.src;
+
+    // 名称去重（重复范围 / 同名冲突时追加 (2)、(3)…）
+    var used = {};
+    groups.forEach(function (g) {
+      var base = g.name.replace(/\.pdf$/i, '');
+      var finalName = g.name;
+      var k = 2;
+      while (used[finalName.toLowerCase()]) {
+        finalName = base + '(' + k + ').pdf';
+        k++;
+      }
+      used[finalName.toLowerCase()] = true;
+      g.finalName = finalName;
+    });
+
+    try {
+      var srcDoc;
+      try {
+        srcDoc = await PDFDocument.load(srcInfo.bytes, { ignoreEncryption: true, updateMetadata: false });
+      } catch (e) {
+        throw new Error(friendlyPdfError(e));
+      }
+
+      var outputs = [];
+      for (var i = 0; i < groups.length; i++) {
+        var g = groups[i];
+        splitSetStatus('正在拆分：' + (i + 1) + ' / ' + groups.length + ' …');
+        await nextFrame();
+
+        var out = await PDFDocument.create();
+        var idxs = [];
+        for (var p = g.s - 1; p <= g.e - 1; p++) idxs.push(p);
+        var pages = await out.copyPages(srcDoc, idxs);
+        pages.forEach(function (pg) { out.addPage(pg); });
+        out.setTitle(stripExt(g.finalName));
+        out.setAuthor('图片排版工具');
+        out.setCreator('图片排版工具 网页版');
+        var bytes = await out.save();
+        outputs.push({ name: g.finalName, downloadName: g.finalName, bytes: bytes });
+      }
+
+      var stem = stripExt(srcInfo.name);
+      var zipName = stem + '_拆分结果.zip';
+      var names = outputs.slice(0, 3).map(function (o) { return o.downloadName; }).join('、') +
+        (outputs.length > 3 ? ' 等' : '');
+      splitSetStatus('拆分完成：共生成 ' + outputs.length + ' 个 PDF（' + names + '），已开始' +
+        (outputs.length === 1 ? '下载' : '打包下载 ZIP'));
+
+      // 自动下载：单个直接下 PDF，多个打成 ZIP
+      if (outputs.length === 1) {
+        downloadBlob(new Blob([outputs[0].bytes], { type: 'application/pdf' }), outputs[0].downloadName);
+        toast('已生成并开始下载：' + outputs[0].downloadName, 'ok');
+      } else {
+        saveZip(outputs, zipName).then(function (ok) {
+          if (ok) toast('已打包下载 ' + outputs.length + ' 个 PDF：' + zipName, 'ok');
+        });
+      }
+      // 弹出预览，可逐个查看
+      openPreview(outputs, { zipName: zipName });
+    } catch (e) {
+      console.error(e);
+      splitSetStatus('拆分失败：' + (e.message || e));
+      toast('拆分失败：' + friendlyPdfError(e), 'err');
+    } finally {
+      split.busy = false;
+      refreshSplitState();
+    }
+  }
+
+  function initSplit() {
+    var input = $('#splitInput');
+
+    $('#splitPick').addEventListener('click', function (e) { e.stopPropagation(); input.click(); });
+    $('#splitReplace').addEventListener('click', function () { input.click(); });
+    input.addEventListener('change', function () {
+      var f = input.files && input.files[0];
+      input.value = '';
+      if (f) showSplitSource(f);
+    });
+    $('#splitDrop').addEventListener('click', function (e) {
+      if (e.target.closest('button')) return;
+      input.click();
+    });
+    $('#splitClear').addEventListener('click', clearSplitSource);
+
+    $$('input[name="splitMode"]').forEach(function (radio) {
+      radio.addEventListener('change', function () {
+        split.mode = radio.value;
+        $('#splitRangesRow').hidden = split.mode !== 'ranges';
+        refreshSplitState();
+        if (split.mode === 'ranges') $('#splitRanges').focus();
+      });
+    });
+    $('#splitRanges').addEventListener('input', refreshSplitState);
+
+    $('#splitRun').addEventListener('click', runSplit);
+
+    refreshSplitState();
+  }
+
+  // ======================================================================
+  // 五、PDF 预览弹窗（基于 pdf.js）
+  // ======================================================================
+  var pv = {
+    open: false,
+    items: [],
+    idx: 0,
+    page: 1,
+    pages: 0,
+    doc: null,
+    baseW: 0,
+    baseH: 0,
+    scale: 1,
+    fit: true,
+    dpr: Math.min(window.devicePixelRatio || 1, 2),
+    renderTask: null,
+    token: 0,
+    opts: {},
+  };
+
+  function pvShowLoading(on) {
+    var el = $('#pvLoading');
+    if (el) el.hidden = !on;
+  }
+
+  function pvRender() {
+    if (!pv.open || !pv.doc) return Promise.resolve();
+    var token = ++pv.token;
+    pvShowLoading(true);
+
+    var pageNum = pv.page;
+    return pv.doc.getPage(pageNum).then(function (page) {
+      if (token !== pv.token) return;
+      var vp1 = page.getViewport({ scale: 1 });
+      pv.baseW = vp1.width;
+      pv.baseH = vp1.height;
+
+      var body = $('#pvBody');
+      var bodyW = body.clientWidth || 900;
+      var fitScale = Math.max(0.08, (bodyW - 48) / vp1.width);
+      if (pv.fit) pv.scale = fitScale;
+      var scale = Math.max(0.05, Math.min(pv.scale, 8));
+      pv.scale = scale;
+
+      var vp = page.getViewport({ scale: scale * pv.dpr });
+      var canvas = $('#pvCanvas');
+      canvas.width = Math.max(1, Math.floor(vp.width));
+      canvas.height = Math.max(1, Math.floor(vp.height));
+      canvas.style.width = Math.floor(vp.width / pv.dpr) + 'px';
+      canvas.style.height = Math.floor(vp.height / pv.dpr) + 'px';
+
+      var ctx = canvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      if (pv.renderTask) {
+        try { pv.renderTask.cancel(); } catch (e) {}
+        pv.renderTask = null;
+      }
+      var task = page.render({ canvasContext: ctx, viewport: vp });
+      pv.renderTask = task;
+      return task.promise.catch(function (e) {
+        if (e && e.name === 'RenderingCancelledException') return;
+        throw e;
+      });
+    }).then(function () {
+      if (token !== pv.token) return;
+      pv.renderTask = null;
+      pvUpdateChrome(fitScaleOf());
+      bodyTop();
+      pvShowLoading(false);
+    }).catch(function (e) {
+      if (e && e.name === 'RenderingCancelledException') return;
+      if (token !== pv.token) return;
+      console.error('预览渲染失败', e);
+      pvShowLoading(false);
+      toast('预览渲染失败：' + (e.message || e), 'err');
+    });
+
+    function fitScaleOf() {
+      var bodyW = $('#pvBody').clientWidth || 900;
+      return Math.max(0.08, (bodyW - 48) / (pv.baseW || 1));
+    }
+    function bodyTop() {
+      var body = $('#pvBody');
+      body.scrollTop = 0;
+      body.scrollLeft = 0;
+    }
+  }
+
+  // 刷新预览窗口上的标题、页码、按钮状态
+  function pvUpdateChrome(fitScale) {
+    var item = pv.items[pv.idx] || { name: 'PDF' };
+    $('#pvName').textContent = item.name;
+    $('#pvPageLabel').textContent = pv.page + ' / ' + pv.pages + ' 页';
+    $('#pvZoomLabel').textContent = Math.round((pv.scale / (fitScale || pv.scale || 1)) * 100) + '%';
+    $('#pvPrev').disabled = pv.page <= 1;
+    $('#pvNext').disabled = pv.page >= pv.pages;
+    $('#pvFileLabel').textContent = (pv.idx + 1) + ' / ' + pv.items.length + ' 个文件';
+    $('#pvFilePrev').disabled = pv.idx <= 0;
+    $('#pvFileNext').disabled = pv.idx >= pv.items.length - 1;
+  }
+
+  // 加载当前文件（销毁上一个文档）
+  function pvLoadFile() {
+    var token = ++pv.token;
+    pvShowLoading(true);
+    var oldDoc = pv.doc;
+    pv.doc = null;
+    if (oldDoc) { try { oldDoc.destroy(); } catch (e) {} }
+
+    var item = pv.items[pv.idx];
+    if (!item) { pvShowLoading(false); return Promise.resolve(); }
+    pv.page = 1;
+    pv.pages = 0;
+    pv.fit = true;
+    pv.scale = 1;
+
+    return window.pdfjsLib.getDocument(pdfjsOptions(item.bytes.slice())).promise.then(function (doc) {
+      if (token !== pv.token) { try { doc.destroy(); } catch (e) {} return; }
+      pv.doc = doc;
+      pv.pages = doc.numPages;
+      return pvRender();
+    }).catch(function (e) {
+      if (token !== pv.token) return;
+      console.error('打开 PDF 失败', e);
+      pvShowLoading(false);
+      toast('无法打开该 PDF：' + friendlyPdfError(e), 'err');
+    });
+  }
+
+  function pvGoto(delta) {
+    if (!pv.doc) return;
+    var n = pv.page + delta;
+    if (n < 1 || n > pv.pages) return;
+    pv.page = n;
+    pvRender();
+  }
+
+  function pvGotoFile(delta) {
+    if (pv.items.length < 2) return;
+    var n = pv.idx + delta;
+    if (n < 0 || n >= pv.items.length) return;
+    pv.idx = n;
+    pvLoadFile();
+  }
+
+  function pvZoom(factor) {
+    if (!pv.doc) return;
+    var bodyW = $('#pvBody').clientWidth || 900;
+    var fitScale = Math.max(0.08, (bodyW - 48) / (pv.baseW || 1));
+    if (pv.fit) pv.scale = fitScale;
+    pv.fit = false;
+    pv.scale = Math.max(fitScale * 0.4, Math.min(pv.scale * factor, fitScale * 4));
+    pvRender();
+  }
+
+  function pvFitWidth() {
+    if (!pv.doc) return;
+    pv.fit = true;
+    pvRender();
+  }
+
+  function openPreview(items, opts) {
+    if (!items || !items.length) return;
+    if (typeof window.pdfjsLib === 'undefined') {
+      toast('预览组件未加载，无法打开预览', 'err');
+      return;
+    }
+    pv.items = items.map(function (it) {
+      return {
+        name: it.name || 'PDF',
+        downloadName: it.downloadName || it.name || 'download.pdf',
+        bytes: it.bytes,
+      };
+    });
+    pv.idx = 0;
+    pv.page = 1;
+    pv.fit = true;
+    pv.opts = opts || {};
+    pv.open = true;
+
+    $('#pvFileGroup').hidden = pv.items.length < 2;
+    $('#pvDownload').textContent = pv.items.length > 1 ? '打包下载 ZIP（' + pv.items.length + ' 个）' : '下载 PDF';
+    var modal = $('#previewModal');
+    modal.hidden = false;
+    document.body.classList.add('pv-open');
+    try { modal.querySelector('.modal-dialog').focus(); } catch (e) {}
+    pvLoadFile();
+  }
+
+  function closePreview() {
+    if (!pv.open) return;
+    pv.open = false;
+    pv.token++;
+    if (pv.renderTask) {
+      try { pv.renderTask.cancel(); } catch (e) {}
+      pv.renderTask = null;
+    }
+    if (pv.doc) {
+      try { pv.doc.destroy(); } catch (e) {}
+      pv.doc = null;
+    }
+    $('#previewModal').hidden = true;
+    document.body.classList.remove('pv-open');
+    var canvas = $('#pvCanvas');
+    canvas.width = 0;
+    canvas.height = 0;
+    canvas.style.width = '0px';
+    canvas.style.height = '0px';
+    pv.items = [];
+  }
+
+  function pvDownload() {
+    if (!pv.items.length) return;
+    if (pv.items.length === 1) {
+      var it = pv.items[0];
+      downloadBlob(new Blob([it.bytes], { type: 'application/pdf' }), it.downloadName);
+      toast('已开始下载：' + it.downloadName, 'ok');
+      return;
+    }
+    var btn = $('#pvDownload');
+    var oldText = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '正在打包…';
+    var zipName = pv.opts.zipName || '拆分结果.zip';
+    saveZip(pv.items, zipName).then(function (ok) {
+      if (ok) toast('已打包下载 ' + pv.items.length + ' 个 PDF：' + zipName, 'ok');
+    }).then(function () {
+      btn.disabled = false;
+      btn.textContent = oldText;
+    });
+  }
+
+  function initPreview() {
+    $$('[data-pv-close]').forEach(function (el) {
+      el.addEventListener('click', closePreview);
+    });
+    $('#pvPrev').addEventListener('click', function () { pvGoto(-1); });
+    $('#pvNext').addEventListener('click', function () { pvGoto(1); });
+    $('#pvFilePrev').addEventListener('click', function () { pvGotoFile(-1); });
+    $('#pvFileNext').addEventListener('click', function () { pvGotoFile(1); });
+    $('#pvZoomIn').addEventListener('click', function () { pvZoom(1.15); });
+    $('#pvZoomOut').addEventListener('click', function () { pvZoom(1 / 1.15); });
+    $('#pvFit').addEventListener('click', pvFitWidth);
+    $('#pvDownload').addEventListener('click', pvDownload);
+
+    // 键盘：Esc 关闭，←/→ 翻页，Ctrl+←/→ 切换文件，PgUp/PgDn 翻页
+    document.addEventListener('keydown', function (e) {
+      if (!pv.open) return;
+      var key = e.key;
+      if (key === 'Escape') {
+        e.preventDefault();
+        closePreview();
+        return;
+      }
+      if (e.ctrlKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
+        e.preventDefault();
+        pvGotoFile(key === 'ArrowLeft' ? -1 : 1);
+        return;
+      }
+      if (key === 'ArrowLeft' || key === 'PageUp') {
+        e.preventDefault();
+        pvGoto(-1);
+      } else if (key === 'ArrowRight' || key === 'PageDown') {
+        e.preventDefault();
+        pvGoto(1);
+      }
+    });
+
+    // 窗口尺寸变化：适应宽度模式下重新排版渲染
+    var resizeTimer = null;
+    window.addEventListener('resize', function () {
+      if (!pv.open || !pv.doc || !pv.fit) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        if (pv.open && pv.doc && pv.fit) pvRender();
+      }, 180);
+    });
+  }
+
+  // ======================================================================
+  // 六、拖拽支持（三个面板各自接收，按当前页签自动分派）
+  // ======================================================================
+  function bindDrop(panelSel, handler) {
+    var panel = $(panelSel);
+    if (!panel) return;
+
+    ['dragenter', 'dragover'].forEach(function (ev) {
+      panel.addEventListener(ev, function (e) {
+        if (e.dataTransfer) {
+          // 只对文件拖拽高亮
+          var types = e.dataTransfer.types || [];
+          var hasFile = Array.prototype.indexOf.call(types, 'Files') >= 0;
+          if (!hasFile) return;
+          e.dataTransfer.dropEffect = 'copy';
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        panel.classList.add('dragging');
+      });
+    });
+    panel.addEventListener('dragleave', function (e) {
+      if (!e.relatedTarget || !panel.contains(e.relatedTarget)) panel.classList.remove('dragging');
+    });
+    panel.addEventListener('drop', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      panel.classList.remove('dragging');
+      var files = e.dataTransfer ? Array.prototype.slice.call(e.dataTransfer.files || []) : [];
+      if (files.length) handler(files);
+    });
+  }
+
+  function onDropLayout(files) {
+    addLayoutFiles(files);
+  }
+  function onDropMerge(files) {
+    addMergeFiles(files);
+  }
+  function onDropSplit(files) {
+    var pdfs = files.filter(isPdfFile);
+    if (!pdfs.length) {
+      toast('PDF 拆分只接受 .pdf 文件', 'warn');
+      return;
+    }
+    if (pdfs.length > 1) {
+      toast('一次拆分一个 PDF，已取第一个：' + pdfs[0].name + '（其余请分别拖入）', 'warn');
+    }
+    showSplitSource(pdfs[0]);
+  }
+
+  function initDrop() {
+    bindDrop('#panel-layout', onDropLayout);
+    bindDrop('#panel-merge', onDropMerge);
+    bindDrop('#panel-split', onDropSplit);
+
+    // 拖到页面其他位置时不要直接打开文件
+    ['dragover', 'drop'].forEach(function (ev) {
+      document.addEventListener(ev, function (e) {
+        if (e.target && e.target.closest && e.target.closest('.tool-panel')) return;
+        e.preventDefault();
+      });
+    });
+  }
+
+  // 动态加载一个脚本，失败时把 <script> 移除并返回 rejected promise
+  function loadScript(url) {
+    return new Promise(function (resolve, reject) {
+      var s = document.createElement('script');
+      s.src = url;
+      s.async = false;
+      s.onload = function () { resolve(url); };
+      s.onerror = function () {
+        if (s.parentNode) s.parentNode.removeChild(s);
+        reject(new Error('加载失败：' + url));
+      };
+      document.head.appendChild(s);
+    });
+  }
+
+  // 依次尝试多个候选地址，返回第一个加载成功的地址
+  function loadFirst(urls) {
+    return urls.reduce(function (p, url) {
+      return p.then(function (v) { return v; }, function () { return loadScript(url); });
+    }, Promise.reject(new Error('没有候选地址')));
+  }
+
+  // 检查第三方库是否齐全；index.html 里的静态 <script> 没加载到时，按候选路径补加载
+  // （兼容标准布局 vendor/… 与平铺布局 根目录/…，也兼容后续调整后的上传方式）
+  function ensureLibs() {
+    var needPdfLib = typeof window.PDFLib === 'undefined';
+    var needZip = typeof window.JSZip === 'undefined';
+    var needPdfjs = typeof window.pdfjsLib === 'undefined';
+    if (!needPdfLib && !needZip && !needPdfjs) return Promise.resolve(true);
+
+    var chain = Promise.resolve(true);
+    if (needPdfLib) {
+      chain = chain.then(function () { return loadFirst(['vendor/pdf-lib.min.js', 'pdf-lib.min.js']); });
+    }
+    if (needZip) {
+      chain = chain.then(function () { return loadFirst(['vendor/jszip.min.js', 'jszip.min.js']); });
+    }
+    if (needPdfjs) {
+      chain = chain.then(function () {
+        return loadFirst(['vendor/pdfjs/pdf.min.js', 'pdf.min.js']).then(function (url) {
+          if (url.indexOf('vendor/pdfjs/') !== -1) {
+            PDFJS_LAYOUT = 'nested';
+            PDFJS_BASE = new URL('vendor/pdfjs/', window.location.href).href;
+          } else {
+            PDFJS_LAYOUT = 'flat';
+            PDFJS_BASE = new URL('./', window.location.href).href;
+          }
+        });
+      });
+    }
+    return chain.then(function () { return true; }, function (err) {
+      console.warn('第三方库补加载失败：', err);
+      return false;
+    });
+  }
+
+  // ======================================================================
+  // 七、启动
+  // ======================================================================
+  function boot() {
+    initSiteLinks();
+    initSupportCard();
+    initTabs();
+    initPreview();
+
+    var needLoad = typeof window.PDFLib === 'undefined' || typeof window.JSZip === 'undefined' || typeof window.pdfjsLib === 'undefined';
+    if (needLoad) toast('正在加载在线工具组件…');
+
+    ensureLibs().then(function () {
+      if (typeof window.PDFLib === 'undefined' || typeof window.JSZip === 'undefined' || typeof window.pdfjsLib === 'undefined') {
+        toast('在线工具组件加载失败，请刷新重试；也可以直接下载 Windows 桌面版使用', 'err');
+        return;
+      }
+      try {
+        window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_BASE + 'pdf.worker.min.js';
+      } catch (e) {
+        console.warn('设置 pdf.js worker 失败', e);
+      }
+
+      initLayout();
+      initMerge();
+      initSplit();
+      initDrop();
+    });
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
