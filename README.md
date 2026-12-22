@@ -97,13 +97,13 @@ git push -u origin main
 https://github.com/<你的用户名>/<仓库名>/releases/latest/download/ImageLayoutTool-win64.exe
 ```
 
-> 当前仓库已发布 **v1.7** Release，附件为 `ImageLayoutTool-win64.exe`（96MB），下载按钮已可用；以后发新版本按下面步骤再发一次即可。
+> 当前仓库已发布 **v1.8** Release，附件为 `ImageLayoutTool-win64.exe`（约 92MB），下载按钮已可用；以后发新版本按下面步骤再发一次即可。
 
 把桌面版 exe 上传成一个 Release 附件：
 
 1. 把桌面版 exe（工作区里的 `图片排版工具.exe`，约 92MB）**重命名为 `ImageLayoutTool-win64.exe`**。
 2. 打开 GitHub 仓库页面 → 右侧 **Releases → Create a new release**（或 Draft a new release）。
-3. **Choose a tag** 填 `v1.7`（点 “+ Create new tag: v1.7 on publish”）。
+3. **Choose a tag** 填 `v1.8`（点 “+ Create new tag: v1.8 on publish”）。
 4. **Attach binaries**：把 `ImageLayoutTool-win64.exe` 拖进附件框，等待上传完成。
 5. 点 **Publish release**。
 6. 刷新你的网页，点「立即下载」，浏览器就会开始下载最新版 exe。
