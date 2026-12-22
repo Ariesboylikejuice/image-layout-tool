@@ -1567,6 +1567,7 @@
 
   function closePreview() {
     if (!pv.open) return;
+    if (pr.open) closePrintDialog();
     pv.open = false;
     pv.token++;
     if (pv.renderTask) {
@@ -1621,13 +1622,26 @@
     $('#pvFit').addEventListener('click', pvFitWidth);
     $('#pvDownload').addEventListener('click', pvDownload);
 
-    // 键盘：Esc 关闭，←/→ 翻页，Ctrl+←/→ 切换文件，PgUp/PgDn 翻页
+    // 键盘：Esc 关闭，←/→ 翻页，Ctrl+←/→ 切换文件，PgUp/PgDn 翻页，Ctrl+P 打印
     document.addEventListener('keydown', function (e) {
+      // 打印设置弹窗在最上层：只处理 Esc，避免误触预览翻页/关闭
+      if (pr.open) {
+        if (e.key === 'Escape') {
+          e.preventDefault();
+          closePrintDialog();
+        }
+        return;
+      }
       if (!pv.open) return;
       var key = e.key;
       if (key === 'Escape') {
         e.preventDefault();
         closePreview();
+        return;
+      }
+      if (e.ctrlKey && (key === 'p' || key === 'P')) {
+        e.preventDefault();
+        openPrintDialog();
         return;
       }
       if (e.ctrlKey && (key === 'ArrowLeft' || key === 'ArrowRight')) {
@@ -1652,6 +1666,720 @@
       resizeTimer = setTimeout(function () {
         if (pv.open && pv.doc && pv.fit) pvRender();
       }, 180);
+    });
+  }
+
+  // ======================================================================
+  // 五之二、网页版打印（WPS 风格设置面板 + 浏览器打印）
+  // 说明：网页无法直接调用系统打印机驱动，也拿不到打印机列表；
+  // 这里在页面内完成「页码范围 / 奇偶 / 逆序 / 灰度 / 纸张 / 方向 / 缩放 / 份数」
+  // 的排版与实时预览，再把结果放进隐藏 iframe 调起浏览器打印窗口，
+  // 由浏览器弹窗完成打印机选择并输出到系统打印队列。
+  // ======================================================================
+  var PRINT_PAPERS = {
+    A4: { label: 'A4', w: 210, h: 297 },
+    A3: { label: 'A3', w: 297, h: 420 },
+    A5: { label: 'A5', w: 148, h: 210 },
+    B5: { label: 'B5', w: 176, h: 250 },
+    Letter: { label: 'Letter', w: 215.9, h: 279.4 },
+  };
+  var PRINT_MARGIN_MM = 5;     // 浏览器读不到打印机不可打印边距，按常见 5mm 预留
+  var PRINT_RENDER_DPI = 200;  // 打印栅格化分辨率（与桌面版 300DPI 上限对齐）
+  var PRINT_MAX_DPI = 300;
+  var PRINT_MAX_SIDE = 5200;   // 单张图像最长边像素上限，避免超大页面占内存
+
+  var pr = {
+    open: false,
+    loaded: false,
+    busy: false,
+    items: [],
+    allPages: [],     // [{file, page(0起), w, h}] w/h 为 PDF 页宽高（pt）
+    docs: {},         // 文件序号 -> pdf.js 文档（打印渲染用，与预览的文档分开）
+    pages: [],        // 按当前设置选中的页（打印顺序）
+    token: 0,
+    previewToken: 0,
+    curFile: 0,
+    curPage: 0,       // 当前预览页在文件内的 0 起始序号
+    previewPos: 0,    // 打印预览正在看第几张（pr.pages 下标）
+    copies: 1,
+    grayscale: false,
+    rangeMode: 'all',
+    rangeSpec: '',
+    parity: 'all',
+    reverse: false,
+    scaleMode: 'fit',
+    paper: 'A4',
+    orientation: 'auto',
+    err: '',
+    canFilter: undefined,
+  };
+
+  // 解析页码范围（如 "1-3,5"、"1，3、5"），返回 0 起始页码升序数组；格式错误抛异常
+  function prParseRange(spec, total) {
+    var s = String(spec == null ? '' : spec).trim();
+    s = s.replace(/[，、；;]/g, ',');
+    s = s.replace(/[－—–~～]/g, '-');
+    s = s.replace(/\s*-\s*/g, '-');
+    s = s.replace(/\s+/g, ',');
+    var tokens = s.split(',').filter(function (t) { return t; });
+    if (!tokens.length) throw new Error('请输入要打印的页码，例如：1-3,5');
+    var picked = {};
+    tokens.forEach(function (tok) {
+      var m = /^(\d+)-(\d+)$/.exec(tok);
+      if (m) {
+        var a = parseInt(m[1], 10), b = parseInt(m[2], 10);
+        if (a > b) throw new Error('页码范围「' + tok + '」的起始页不能大于结束页');
+        if (a < 1 || b > total) throw new Error('页码范围「' + tok + '」超出范围（共 ' + total + ' 页）');
+        for (var i = a; i <= b; i++) picked[i - 1] = true;
+        return;
+      }
+      if (/^\d+$/.test(tok)) {
+        var n = parseInt(tok, 10);
+        if (n < 1 || n > total) throw new Error('页码 ' + n + ' 超出范围（共 ' + total + ' 页）');
+        picked[n - 1] = true;
+        return;
+      }
+      throw new Error('无法识别的页码「' + tok + '」，请用 1-3,5 这样的格式');
+    });
+    var out = [];
+    for (var k = 0; k < total; k++) if (picked[k]) out.push(k);
+    if (!out.length) throw new Error('没有可打印的页码');
+    return out;
+  }
+
+  // 读取单个 PDF 每页尺寸（pt）：优先 pdf-lib（只解析结构，快），失败再用 pdf.js
+  function prReadPageSizes(bytes, fi) {
+    function byPdfjs() {
+      return window.pdfjsLib.getDocument(pdfjsOptions(bytes.slice())).promise.then(function (doc) {
+        var sizes = [];
+        var chain = Promise.resolve();
+        for (var n = 1; n <= doc.numPages; n++) {
+          (function (pageNo) {
+            chain = chain.then(function () { return doc.getPage(pageNo); }).then(function (pg) {
+              var vp = pg.getViewport({ scale: 1 });
+              sizes.push({ w: vp.width, h: vp.height });
+            });
+          })(n);
+        }
+        return chain.then(function () {
+          try { doc.destroy(); } catch (e) {}
+          return sizes;
+        });
+      });
+    }
+    if (typeof window.PDFLib !== 'undefined') {
+      return window.PDFLib.PDFDocument.load(bytes.slice(), { ignoreEncryption: true, updateMetadata: false })
+        .then(function (doc) {
+          return doc.getPages().map(function (p) {
+            var sz = p.getSize();
+            return { w: sz.width, h: sz.height };
+          });
+        })
+        .catch(function () { return byPdfjs(); });
+    }
+    return byPdfjs();
+  }
+
+  // 收集本次预览里所有文件的所有页（按文件顺序、页顺序拼接）
+  function prCollectPages() {
+    pr.allPages = [];
+    var chain = Promise.resolve();
+    pr.items.forEach(function (it, fi) {
+      chain = chain.then(function () {
+        return prReadPageSizes(it.bytes, fi).then(function (sizes) {
+          sizes.forEach(function (sz, pi) {
+            pr.allPages.push({ file: fi, page: pi, w: sz.w, h: sz.h });
+          });
+        });
+      });
+    });
+    return chain.then(function () {
+      var total = pr.allPages.length;
+      if (!total) throw new Error('没有可打印的页面');
+    });
+  }
+
+  // 按打印设置计算最终选中的页（已应用奇偶、逆序）；结果写入 pr.pages / pr.err
+  function prSelectPages() {
+    var total = pr.allPages.length;
+    var err = '';
+    var picked = [];
+    if (pr.rangeMode === 'current') {
+      var cur = -1;
+      for (var i = 0; i < total; i++) {
+        if (pr.allPages[i].file === pr.curFile && pr.allPages[i].page === pr.curPage) { cur = i; break; }
+      }
+      picked = [cur < 0 ? 0 : cur];
+    } else if (pr.rangeMode === 'custom') {
+      try {
+        picked = prParseRange(pr.rangeSpec, total);
+      } catch (e) {
+        err = e.message || String(e);
+      }
+    } else {
+      for (var j = 0; j < total; j++) picked.push(j);
+    }
+    if (!err) {
+      if (pr.parity === 'odd') picked = picked.filter(function (k) { return (k + 1) % 2 === 1; });
+      else if (pr.parity === 'even') picked = picked.filter(function (k) { return (k + 1) % 2 === 0; });
+      if (pr.reverse) picked = picked.slice().reverse();
+      if (!picked.length) err = '当前设置下没有可打印的页面';
+    }
+    pr.err = err;
+    pr.pages = err ? [] : picked.map(function (k) { return pr.allPages[k]; });
+    if (pr.previewPos >= pr.pages.length) pr.previewPos = 0;
+    if (pr.previewPos < 0) pr.previewPos = 0;
+    return pr.pages;
+  }
+
+  // 纸张与方向：orientation=auto 跟随所选第一页的横竖（与桌面版一致）
+  function prResolvePaper(firstPage) {
+    var item = PRINT_PAPERS[pr.paper] || PRINT_PAPERS.A4;
+    var landscape;
+    if (pr.orientation === 'auto') landscape = !!(firstPage && firstPage.w > firstPage.h);
+    else landscape = pr.orientation === 'landscape';
+    return {
+      key: pr.paper in PRINT_PAPERS ? pr.paper : 'A4',
+      label: item.label,
+      landscape: landscape,
+      w: landscape ? item.h : item.w,
+      h: landscape ? item.w : item.h,
+    };
+  }
+
+  // 计算一页在纸张上的位置与大小（mm）；fit/actual/shrink 与桌面版逻辑对应
+  function prLayout(page, paper) {
+    var pw = page.w * 25.4 / 72;   // 页面物理宽 mm
+    var ph = page.h * 25.4 / 72;   // 页面物理高 mm
+    var m = PRINT_MARGIN_MM;
+    var availW = Math.max(10, paper.w - m * 2);
+    var availH = Math.max(10, paper.h - m * 2);
+    var w, h, x, y;
+    if (pr.scaleMode === 'actual') {
+      // 实际大小：按物理尺寸居中，超出纸张的部分在打印时被裁掉
+      w = pw; h = ph;
+      x = (paper.w - w) / 2;
+      y = (paper.h - h) / 2;
+    } else {
+      var k = Math.min(availW / pw, availH / ph);
+      if (pr.scaleMode === 'shrink') k = Math.min(1, k);
+      w = pw * k; h = ph * k;
+      x = m + (availW - w) / 2;
+      y = m + (availH - h) / 2;
+    }
+    return { x: x, y: y, w: w, h: h };
+  }
+
+  function prGetDoc(fi) {
+    if (pr.docs[fi]) return Promise.resolve(pr.docs[fi]);
+    return window.pdfjsLib.getDocument(pdfjsOptions(pr.items[fi].bytes.slice())).promise.then(function (doc) {
+      pr.docs[fi] = doc;
+      return doc;
+    });
+  }
+
+  // 更新汇总文字、错误提示、按钮状态、翻页条
+  function prUpdateChrome() {
+    var msg = $('#prMsg');
+    var summary = $('#prSummary');
+    var go = $('#prGo');
+    if (!pr.loaded && !pr.err) {
+      msg.hidden = true;
+      summary.textContent = '正在读取页面信息…';
+      go.disabled = true;
+      $('#prPager').hidden = true;
+      return;
+    }
+    if (pr.err) {
+      msg.textContent = pr.err;
+      msg.hidden = false;
+      summary.textContent = '—';
+      $('#prPager').hidden = true;
+    } else {
+      msg.hidden = true;
+      var paper = prResolvePaper(pr.pages[0]);
+      var n = pr.pages.length;
+      var sheets = n * pr.copies;
+      summary.textContent = paper.label + ' · ' + (paper.landscape ? '横向' : '纵向') + ' · ' + n + ' 页' +
+        (pr.copies > 1 ? ' × ' + pr.copies + ' 份' : '') + ' · ' + (pr.grayscale ? '黑白' : '彩色') +
+        ' · 共 ' + sheets + ' 张';
+      $('#prPager').hidden = false;
+      $('#prPageInfo').textContent = '第 ' + (pr.previewPos + 1) + ' / ' + n + ' 页';
+      $('#prPrevPage').disabled = pr.previewPos <= 0;
+      $('#prNextPage').disabled = pr.previewPos >= n - 1;
+    }
+    go.disabled = !!pr.err || !pr.pages.length || !!pr.busy;
+  }
+
+  // 渲染右侧实时预览（纸张比例、页面位置、灰度效果都按真实打印结果模拟）
+  function prRenderPreview() {
+    if (!pr.open) return;
+    prSelectPages();
+    prUpdateChrome();
+    var token = ++pr.previewToken;
+    var paperEl = $('#prPaperSheet');
+    var img = $('#prPaperImg');
+    if (!pr.loaded || pr.err || !pr.pages.length) {
+      paperEl.hidden = true;
+      img.hidden = true;
+      img.removeAttribute('src');
+      return;
+    }
+    var pageRef = pr.pages[pr.previewPos];
+    var paper = prResolvePaper(pr.pages[0]);
+    var wrap = $('#prPaperWrap');
+    var maxH = Math.max(180, Math.min(520, (wrap.clientHeight || 420) - 12));
+    var maxW = Math.max(180, (wrap.clientWidth || 520) - 12);
+    var ph = maxH;
+    var pwid = ph * paper.w / paper.h;
+    if (pwid > maxW) {
+      pwid = maxW;
+      ph = pwid * paper.h / paper.w;
+    }
+    paperEl.style.width = Math.round(pwid) + 'px';
+    paperEl.style.height = Math.round(ph) + 'px';
+    paperEl.hidden = false;
+    paperEl.setAttribute('data-paper', paper.label + (paper.landscape ? ' 横向' : ' 纵向'));
+
+    prGetDoc(pageRef.file).then(function (doc) {
+      if (token !== pr.previewToken) return null;
+      return doc.getPage(pageRef.page + 1);
+    }).then(function (page) {
+      if (!page || token !== pr.previewToken) return null;
+      var vp1 = page.getViewport({ scale: 1 });
+      var lay = prLayout(pageRef, paper);
+      var targetW = Math.max(40, pwid * (lay.w / paper.w));
+      var scale = Math.min(6, Math.max(0.05, targetW / vp1.width));
+      var vp = page.getViewport({ scale: scale });
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(vp.width));
+      canvas.height = Math.max(1, Math.round(vp.height));
+      var ctx = canvas.getContext('2d', { alpha: false });
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      return page.render({ canvasContext: ctx, viewport: vp }).promise.then(function () {
+        if (token !== pr.previewToken) return;
+        img.src = canvas.toDataURL('image/jpeg', 0.86);
+        img.style.left = (lay.x / paper.w * 100).toFixed(4) + '%';
+        img.style.top = (lay.y / paper.h * 100).toFixed(4) + '%';
+        img.style.width = (lay.w / paper.w * 100).toFixed(4) + '%';
+        img.style.height = (lay.h / paper.h * 100).toFixed(4) + '%';
+        img.classList.toggle('gray', !!pr.grayscale);
+        img.hidden = false;
+      });
+    }).catch(function (e) {
+      if (token !== pr.previewToken) return;
+      console.error('打印预览渲染失败', e);
+    });
+  }
+
+  // 设置变化后稍作防抖再刷新预览，避免连续输入时重复渲染
+  var prTimer = null;
+  function prSchedulePreview(delay) {
+    clearTimeout(prTimer);
+    prTimer = setTimeout(function () {
+      if (pr.open) prRenderPreview();
+    }, delay == null ? 70 : delay);
+  }
+
+  // 把面板控件重置为默认值（每次打开打印弹窗时调用）
+  function prResetUI() {
+    var copies = $('#prCopies');
+    if (copies) copies.value = '1';
+    var gray = $('#prGray');
+    if (gray) gray.checked = false;
+    var rev = $('#prReverse');
+    if (rev) rev.checked = false;
+    var spec = $('#prRangeSpec');
+    if (spec) { spec.value = ''; spec.disabled = true; }
+    var scale = $('#prScale');
+    if (scale) scale.value = 'fit';
+    var paper = $('#prPaper');
+    if (paper) paper.value = 'A4';
+    $$('#prRangeMode button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-mode') === 'all'); });
+    $$('#prParity button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-parity') === 'all'); });
+    $$('#prOrientation button').forEach(function (b) { b.classList.toggle('active', b.getAttribute('data-orient') === 'auto'); });
+  }
+
+  function openPrintDialog() {
+    if (!pv.open || !pv.items.length) return;
+    if (typeof window.pdfjsLib === 'undefined') {
+      toast('预览组件未加载，无法打印', 'err');
+      return;
+    }
+    if (pr.open) return;
+    pr.items = pv.items.map(function (it) { return { name: it.name, bytes: it.bytes }; });
+    pr.curFile = pv.idx;
+    pr.curPage = Math.max(0, pv.page - 1);
+    pr.copies = 1;
+    pr.grayscale = false;
+    pr.rangeMode = 'all';
+    pr.rangeSpec = '';
+    pr.parity = 'all';
+    pr.reverse = false;
+    pr.scaleMode = 'fit';
+    pr.paper = 'A4';
+    pr.orientation = 'auto';
+    pr.previewPos = 0;
+    pr.err = '';
+    pr.loaded = false;
+    pr.busy = false;
+    pr.allPages = [];
+    pr.pages = [];
+    Object.keys(pr.docs).forEach(function (k) {
+      try { pr.docs[k].destroy(); } catch (e) {}
+    });
+    pr.docs = {};
+    pr.open = true;
+    prResetUI();
+    var modal = $('#printModal');
+    modal.hidden = false;
+    document.body.classList.add('pr-open');
+    try { modal.querySelector('.modal-dialog').focus(); } catch (e) {}
+    prUpdateChrome();
+
+    var token = ++pr.token;
+    prCollectPages().then(function () {
+      if (!pr.open || token !== pr.token) return;
+      pr.loaded = true;
+      pr.pages = pr.allPages.slice();
+      prRenderPreview();
+    }).catch(function (e) {
+      if (!pr.open || token !== pr.token) return;
+      console.error('读取打印页面信息失败', e);
+      pr.loaded = true;
+      pr.err = '读取 PDF 页面信息失败：' + ((e && e.message) || e || '未知错误');
+      prUpdateChrome();
+    });
+  }
+
+  function closePrintDialog() {
+    if (!pr.open) return;
+    pr.open = false;
+    pr.token++;
+    pr.previewToken++;
+    clearTimeout(prTimer);
+    $('#printModal').hidden = true;
+    document.body.classList.remove('pr-open');
+    Object.keys(pr.docs).forEach(function (k) {
+      try { pr.docs[k].destroy(); } catch (e) {}
+    });
+    pr.docs = {};
+    pr.items = [];
+    pr.allPages = [];
+    pr.pages = [];
+    pr.loaded = false;
+    pr.busy = false;
+  }
+
+  // 是否支持 canvas filter（灰度用；不支持时退回逐像素计算）
+  function prDetectFilter() {
+    try {
+      var c = document.createElement('canvas');
+      c.width = c.height = 2;
+      var ctx = c.getContext('2d');
+      if (typeof ctx.filter !== 'string') return false;
+      ctx.filter = 'grayscale(1)';
+      ctx.fillStyle = '#ff0000';
+      ctx.fillRect(0, 0, 2, 2);
+      var d = ctx.getImageData(0, 0, 1, 1).data;
+      return Math.abs(d[0] - d[1]) < 8 && d[0] > 10;
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function prToGrayscale(canvas) {
+    var out = document.createElement('canvas');
+    out.width = canvas.width;
+    out.height = canvas.height;
+    var ctx = out.getContext('2d');
+    if (pr.canFilter === undefined) pr.canFilter = prDetectFilter();
+    if (pr.canFilter) {
+      ctx.filter = 'grayscale(1)';
+      ctx.drawImage(canvas, 0, 0);
+      ctx.filter = 'none';
+      return out;
+    }
+    ctx.drawImage(canvas, 0, 0);
+    try {
+      var img = ctx.getImageData(0, 0, out.width, out.height);
+      var d = img.data;
+      for (var i = 0; i < d.length; i += 4) {
+        var v = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) | 0;
+        d[i] = d[i + 1] = d[i + 2] = v;
+      }
+      ctx.putImageData(img, 0, 0);
+    } catch (e) {}
+    return out;
+  }
+
+  function prCanvasToBlob(canvas, type, quality) {
+    return new Promise(function (resolve, reject) {
+      try {
+        canvas.toBlob(function (blob) {
+          if (blob) resolve(blob);
+          else reject(new Error('生成打印图像失败'));
+        }, type, quality);
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  // 生成打印用 HTML：每页一个纸张大小的 div，图片按 mm 精确定位
+  function prBuildHtml(seq, paper, title) {
+    var W = paper.w;
+    var H = paper.h;
+    var css = '@page{size:' + W + 'mm ' + H + 'mm;margin:0;}' +
+      'html,body{margin:0;padding:0;background:#fff;-webkit-print-color-adjust:exact;print-color-adjust:exact;}' +
+      '.pg{position:relative;width:' + W + 'mm;height:' + (H - 0.1) + 'mm;overflow:hidden;' +
+      'page-break-after:always;break-after:page;background:#fff;}' +
+      '.pg:last-child{page-break-after:auto;break-after:auto;}' +
+      '.pg img{position:absolute;display:block;border:0;margin:0;padding:0;}';
+    var body = seq.map(function (rec) {
+      return '<div class="pg"><img alt="" src="' + rec.url + '" style="left:' + rec.x.toFixed(3) + 'mm;top:' +
+        rec.y.toFixed(3) + 'mm;width:' + rec.w.toFixed(3) + 'mm;height:' + rec.h.toFixed(3) + 'mm"></div>';
+    }).join('');
+    var safeTitle = String(title || '打印').replace(/[<>&"]/g, ' ');
+    return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>' + safeTitle + '</title><style>' + css +
+      '</style></head><body>' + body + '</body></html>';
+  }
+
+  // 把打印 HTML 写进隐藏 iframe，等图片加载完成后调起浏览器打印窗口
+  function prInvokePrint(html, paper, urls) {
+    return new Promise(function (resolve, reject) {
+      var old = document.getElementById('prPrintFrame');
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      var frame = document.createElement('iframe');
+      frame.id = 'prPrintFrame';
+      frame.setAttribute('aria-hidden', 'true');
+      frame.setAttribute('tabindex', '-1');
+      frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:' + paper.w + 'mm;height:' + paper.h +
+        'mm;border:0;pointer-events:none;opacity:0;';
+      document.body.appendChild(frame);
+      var doc = frame.contentWindow.document;
+      doc.open();
+      doc.write(html);
+      doc.close();
+
+      var imgs = Array.prototype.slice.call(doc.images || []);
+      var wait = Promise.all(imgs.map(function (im) {
+        if (im.complete && im.naturalWidth) return Promise.resolve();
+        return new Promise(function (res) {
+          im.addEventListener('load', res);
+          im.addEventListener('error', res);
+          setTimeout(res, 8000);
+        });
+      }));
+
+      wait.then(function () {
+        return new Promise(function (r) { setTimeout(r, 220); });
+      }).then(function () {
+        var win = frame.contentWindow;
+        var cleaned = false;
+        function cleanup() {
+          if (cleaned) return;
+          cleaned = true;
+          setTimeout(function () {
+            if (frame.parentNode) frame.parentNode.removeChild(frame);
+            (urls || []).forEach(function (u) { try { URL.revokeObjectURL(u); } catch (e) {} });
+          }, 1500);
+        }
+        try { win.addEventListener('afterprint', cleanup); } catch (e) {}
+        try {
+          win.focus();
+          win.print();
+        } catch (e) {
+          cleanup();
+          reject(e);
+          return;
+        }
+        // 个别浏览器不触发 afterprint，兜底延时清理
+        setTimeout(cleanup, 180000);
+        resolve();
+      });
+    });
+  }
+
+  // 真正执行打印：先把选中的页按打印 DPI 渲染成图（灰度在此时烘焙进图像），再调起浏览器打印
+  function prDoPrint() {
+    if (pr.busy || !pr.loaded) return;
+    prSelectPages();
+    if (pr.err || !pr.pages.length) {
+      prUpdateChrome();
+      return;
+    }
+    var pages = pr.pages.slice();
+    var copies = Math.max(1, Math.min(99, parseInt(pr.copies, 10) || 1));
+    pr.copies = copies;
+    var paper = prResolvePaper(pages[0]);
+    var grayscale = !!pr.grayscale;
+    var total = pages.length * copies;
+    var btn = $('#prGo');
+    pr.busy = true;
+    btn.disabled = true;
+    btn.textContent = '正在准备…（0/' + total + '）';
+
+    var images = [];
+    var cache = {};
+    var done = 0;
+    var urls = [];
+    var chain = Promise.resolve();
+
+    pages.forEach(function (p) {
+      chain = chain.then(function () {
+        var key = p.file + ':' + p.page;
+        if (cache[key]) {
+          images.push(cache[key]);
+          done++;
+          btn.textContent = '正在准备…（' + done + '/' + total + '）';
+          return null;
+        }
+        var lay = prLayout(p, paper);
+        return prGetDoc(p.file).then(function (doc) {
+          return doc.getPage(p.page + 1);
+        }).then(function (page) {
+          var vp1 = page.getViewport({ scale: 1 });
+          var targetW = lay.w * PRINT_RENDER_DPI / 25.4;
+          var scale = Math.min(targetW / vp1.width, PRINT_MAX_DPI / 72);
+          var estW = vp1.width * scale;
+          var estH = vp1.height * scale;
+          var maxSide = Math.max(estW, estH);
+          if (maxSide > PRINT_MAX_SIDE) scale *= PRINT_MAX_SIDE / maxSide;
+          var vp = page.getViewport({ scale: scale });
+          var canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(vp.width));
+          canvas.height = Math.max(1, Math.round(vp.height));
+          var ctx = canvas.getContext('2d', { alpha: false });
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          return page.render({ canvasContext: ctx, viewport: vp }).promise.then(function () {
+            var out = grayscale ? prToGrayscale(canvas) : canvas;
+            return prCanvasToBlob(out, 'image/jpeg', 0.93);
+          }).then(function (blob) {
+            var url = URL.createObjectURL(blob);
+            urls.push(url);
+            var rec = { url: url, x: lay.x, y: lay.y, w: lay.w, h: lay.h };
+            cache[key] = rec;
+            images.push(rec);
+            done++;
+            btn.textContent = '正在准备…（' + done + '/' + total + '）';
+          });
+        });
+      });
+    });
+
+    chain.then(function () {
+      if (!pr.open) throw new Error('打印已取消');
+      // 按份数展开：第 1 份全部页，第 2 份全部页…（与桌面版发送顺序一致）
+      var seq = [];
+      for (var c = 0; c < copies; c++) {
+        for (var i = 0; i < pages.length; i++) seq.push(images[i]);
+      }
+      var title = (pr.items[0] && pr.items[0].name) || '打印';
+      var html = prBuildHtml(seq, paper, title);
+      btn.textContent = '正在调起打印…';
+      return prInvokePrint(html, paper, urls);
+    }).catch(function (e) {
+      if (e && e.message === '打印已取消') return;
+      console.error('打印准备失败', e);
+      toast('打印准备失败：' + ((e && e.message) || e || '未知错误'), 'err');
+    }).then(function () {
+      pr.busy = false;
+      btn.textContent = '打印';
+      if (pr.open) prUpdateChrome();
+    });
+  }
+
+  function initPrint() {
+    $('#pvPrint').addEventListener('click', openPrintDialog);
+    $$('[data-pr-close]').forEach(function (el) {
+      el.addEventListener('click', closePrintDialog);
+    });
+    $('#prGo').addEventListener('click', prDoPrint);
+
+    $('#prCopies').addEventListener('input', function () {
+      var n = parseInt(this.value, 10);
+      if (!isNaN(n) && n >= 1) pr.copies = Math.min(99, n);
+      prUpdateChrome();
+    });
+    $('#prCopies').addEventListener('blur', function () {
+      var n = parseInt(this.value, 10);
+      if (isNaN(n) || n < 1) n = 1;
+      if (n > 99) n = 99;
+      pr.copies = n;
+      this.value = String(n);
+      prUpdateChrome();
+    });
+    $('#prGray').addEventListener('change', function () {
+      pr.grayscale = !!this.checked;
+      prSchedulePreview(0);
+    });
+    $('#prReverse').addEventListener('change', function () {
+      pr.reverse = !!this.checked;
+      prSchedulePreview(0);
+    });
+
+    $$('#prRangeMode button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        pr.rangeMode = b.getAttribute('data-mode');
+        $$('#prRangeMode button').forEach(function (x) { x.classList.toggle('active', x === b); });
+        var spec = $('#prRangeSpec');
+        spec.disabled = pr.rangeMode !== 'custom';
+        if (pr.rangeMode === 'custom') {
+          spec.focus();
+        }
+        pr.previewPos = 0;
+        prSchedulePreview(0);
+      });
+    });
+    $('#prRangeSpec').addEventListener('input', function () {
+      pr.rangeSpec = this.value;
+      pr.previewPos = 0;
+      prSchedulePreview(140);
+    });
+    $$('#prParity button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        pr.parity = b.getAttribute('data-parity');
+        $$('#prParity button').forEach(function (x) { x.classList.toggle('active', x === b); });
+        pr.previewPos = 0;
+        prSchedulePreview(0);
+      });
+    });
+    $('#prScale').addEventListener('change', function () {
+      pr.scaleMode = this.value;
+      prSchedulePreview(0);
+    });
+    $('#prPaper').addEventListener('change', function () {
+      pr.paper = this.value;
+      prSchedulePreview(0);
+    });
+    $$('#prOrientation button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        pr.orientation = b.getAttribute('data-orient');
+        $$('#prOrientation button').forEach(function (x) { x.classList.toggle('active', x === b); });
+        prSchedulePreview(0);
+      });
+    });
+    $('#prPrevPage').addEventListener('click', function () {
+      if (pr.previewPos <= 0) return;
+      pr.previewPos--;
+      prRenderPreview();
+    });
+    $('#prNextPage').addEventListener('click', function () {
+      if (pr.previewPos >= pr.pages.length - 1) return;
+      pr.previewPos++;
+      prRenderPreview();
+    });
+
+    var resizeTimer = null;
+    window.addEventListener('resize', function () {
+      if (!pr.open) return;
+      clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(function () {
+        if (pr.open) prRenderPreview();
+      }, 160);
     });
   }
 
@@ -1784,6 +2512,7 @@
     initSupportJump();
     initTabs();
     initPreview();
+    initPrint();
 
     var needLoad = typeof window.PDFLib === 'undefined' || typeof window.JSZip === 'undefined' || typeof window.pdfjsLib === 'undefined';
     if (needLoad) toast('正在加载在线工具组件…');

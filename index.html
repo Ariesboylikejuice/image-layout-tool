@@ -407,6 +407,7 @@
         <button class="btn btn-outline btn-xs" id="pvFit" type="button">适应宽度</button>
       </div>
       <div class="pv-group pv-group-right">
+        <button class="btn btn-outline btn-xs" id="pvPrint" type="button" title="打印 (Ctrl+P)">打印</button>
         <button class="btn btn-primary btn-xs" id="pvDownload" type="button">下载 PDF</button>
       </div>
     </div>
@@ -418,7 +419,129 @@
       <div class="pv-loading" id="pvLoading">正在渲染页面…</div>
     </div>
 
-    <div class="modal-foot">鼠标滚轮滚动 · Shift+滚轮左右滚动 · ← / → 翻页 · Ctrl+←/→ 切换文件 · Esc 关闭</div>
+    <div class="modal-foot">鼠标滚轮滚动 · Shift+滚轮左右滚动 · ← / → 翻页 · Ctrl+←/→ 切换文件 · Ctrl+P 打印 · Esc 关闭</div>
+  </div>
+</div>
+
+<!-- ======================= 打印设置弹窗 ======================= -->
+<div class="modal pr-modal" id="printModal" hidden>
+  <div class="modal-backdrop" data-pr-close></div>
+  <div class="modal-dialog pr-dialog" role="dialog" aria-modal="true" aria-labelledby="prTitle" tabindex="-1">
+    <div class="modal-head">
+      <div class="modal-title">
+        <span class="pv-badge">打印</span>
+        <span id="prTitle">打印设置</span>
+      </div>
+      <button class="icon-btn" type="button" data-pr-close aria-label="关闭打印设置" title="关闭 (Esc)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"></path></svg>
+      </button>
+    </div>
+
+    <div class="pr-body">
+      <aside class="pr-side">
+        <section class="pr-sec">
+          <h4>基础设置</h4>
+          <div class="pr-row">
+            <label class="pr-label" for="prCopies">打印份数</label>
+            <div class="pr-ctl"><input class="pr-num" id="prCopies" type="number" min="1" max="99" step="1" value="1"></div>
+          </div>
+          <div class="pr-row">
+            <span class="pr-label">颜色</span>
+            <div class="pr-ctl">
+              <label class="pr-check"><input type="checkbox" id="prGray"><span>灰度打印（黑白）</span></label>
+            </div>
+          </div>
+        </section>
+
+        <section class="pr-sec">
+          <h4>页面范围</h4>
+          <div class="seg pr-seg" id="prRangeMode">
+            <button type="button" data-mode="all" class="active">所有页面</button>
+            <button type="button" data-mode="current">当前页面</button>
+            <button type="button" data-mode="custom">页码范围</button>
+          </div>
+          <div class="pr-row pr-row-stack">
+            <input class="pr-text" id="prRangeSpec" type="text" placeholder="例如：1-3,5" autocomplete="off" spellcheck="false" disabled>
+          </div>
+          <div class="pr-row pr-row-stack">
+            <span class="pr-label">奇偶页面</span>
+            <div class="seg pr-seg pr-seg-full" id="prParity">
+              <button type="button" data-parity="all" class="active">全部</button>
+              <button type="button" data-parity="odd">仅奇数页</button>
+              <button type="button" data-parity="even">仅偶数页</button>
+            </div>
+          </div>
+          <div class="pr-row">
+            <span class="pr-label">打印顺序</span>
+            <div class="pr-ctl">
+              <label class="pr-check"><input type="checkbox" id="prReverse"><span>逆序打印</span></label>
+            </div>
+          </div>
+        </section>
+
+        <section class="pr-sec">
+          <h4>打印方式</h4>
+          <select class="pr-select" id="prScale" aria-label="打印方式">
+            <option value="fit">适合打印边距</option>
+            <option value="actual">实际大小</option>
+            <option value="shrink">缩小过大页面</option>
+          </select>
+        </section>
+
+        <section class="pr-sec">
+          <h4>页面设置</h4>
+          <div class="pr-row">
+            <label class="pr-label" for="prPaper">纸张大小</label>
+            <div class="pr-ctl">
+              <select class="pr-select" id="prPaper">
+                <option value="A4">A4（210 × 297 mm）</option>
+                <option value="A3">A3（297 × 420 mm）</option>
+                <option value="A5">A5（148 × 210 mm）</option>
+                <option value="B5">B5（176 × 250 mm）</option>
+                <option value="Letter">Letter（8.5 × 11 in）</option>
+              </select>
+            </div>
+          </div>
+          <div class="pr-row">
+            <span class="pr-label">方向</span>
+            <div class="pr-ctl">
+              <div class="seg pr-seg" id="prOrientation">
+                <button type="button" data-orient="auto" class="active">自动</button>
+                <button type="button" data-orient="portrait">纵向</button>
+                <button type="button" data-orient="landscape">横向</button>
+              </div>
+            </div>
+          </div>
+          <p class="pr-note">打印机、双面打印、每张多页等选项，请在点击「打印」后弹出的浏览器打印窗口中选择。</p>
+        </section>
+      </aside>
+
+      <div class="pr-content">
+        <div class="pr-preview-head">
+          <span class="pr-preview-title">打印预览</span>
+          <div class="pv-group" id="prPager">
+            <button class="btn btn-outline btn-xs" id="prPrevPage" type="button" title="上一页">‹ 上一页</button>
+            <span class="pv-info" id="prPageInfo">第 1 / 1 页</span>
+            <button class="btn btn-outline btn-xs" id="prNextPage" type="button" title="下一页">下一页 ›</button>
+          </div>
+        </div>
+        <div class="pr-paper-wrap" id="prPaperWrap">
+          <div class="pr-paper" id="prPaperSheet" hidden>
+            <img id="prPaperImg" alt="打印预览" hidden>
+          </div>
+        </div>
+        <div class="pr-summary" id="prSummary">—</div>
+        <div class="pr-msg" id="prMsg" hidden></div>
+      </div>
+    </div>
+
+    <div class="pr-foot">
+      <span class="pr-foot-hint">点击「打印」会弹出浏览器打印窗口，选择实际的打印机即可；纸张、方向、范围已按左侧设置好。</span>
+      <div class="pr-foot-actions">
+        <button class="btn btn-outline btn-sm" type="button" data-pr-close>取消</button>
+        <button class="btn btn-primary btn-sm" id="prGo" type="button">打印</button>
+      </div>
+    </div>
   </div>
 </div>
 
