@@ -2,8 +2,9 @@
    图片排版工具 — 站点交互 + 在线工具逻辑
    --------------------------------------------------------------------------
    · 站点部分：下载链接自动推导、推荐设备标签、右下角支持卡片折叠
-   · 在线工具：图片排版 / PDF 合并 / PDF 拆分 / PDF 预览
-     全部在浏览器本地完成（pdf-lib 读写 PDF，pdf.js 渲染预览，JSZip 打包）
+   · 在线工具：图片排版 / PDF 合并 / PDF 拆分 / 预览打印 / OCR 识别
+     全部在浏览器本地完成（pdf-lib 读写 PDF，pdf.js 渲染预览，JSZip 打包与导出 Word，
+     SheetJS 导出 Excel，Tesseract.js 本地离线 OCR）
    ========================================================================== */
 (function () {
   'use strict';
@@ -185,11 +186,12 @@
     });
   }
 
-  // 三个功能页签切换
+  // 四个功能页签切换
   var TAB_NOTES = {
     layout: 'A4 横向 · 2 / 3 / 4 张每页 · 支持发票排版',
     merge: '原样合并 · 保留文字与清晰度',
     split: '每页拆分 / 按页码范围分组',
+    ocr: '本地离线 OCR · 中英文 · 可编辑 · 导出 Word / Excel / TXT',
   };
   function initTabs() {
     var tabs = $$('.tool-tab');
@@ -2384,7 +2386,1169 @@
   }
 
   // ======================================================================
-  // 六、拖拽支持（三个面板各自接收，按当前页签自动分派）
+  // 五之二、OCR 识别（Tesseract.js 本地离线 + 表格重建 + Word / Excel / TXT 导出）
+  // ----------------------------------------------------------------------
+  //  · 引擎：Tesseract.js v5（chi_sim + eng，OEM 1 = LSTM），
+  //    脚本 / wasm 核心 / 语言包全部放在 vendor/tesseract/，本地离线加载
+  //  · 懒加载：只有第一次点击「开始识别」才加载引擎，不影响首页打开速度
+  //  · 文字与表格都由「带坐标的文本块」重建，算法与桌面版一致
+  //  · Word 用 JSZip 手写最小 OOXML；Excel 用 SheetJS（vendor/xlsx.full.min.js）
+  // ======================================================================
+  var OCR_DIR = 'vendor/tesseract/';   // 相对站点路径（不用绝对 "/"，兼容 GitHub Pages 子路径）
+  var OCR_IMG_RE = /\.(png|jpe?g|webp|bmp|tiff?)$/i;
+  var OCR_XLSX_URL = 'vendor/xlsx.full.min.js';
+
+  var ocr = {
+    files: [],                              // {id, file, name, kind:'image'|'pdf', pages, size, bytes, donePages}
+    pages: [],                              // 展平后的页任务：{fileId, page, total, name, kind}
+    results: [],                            // 与 pages 对齐：{text, table, previewUrl}
+    index: 0,                               // 当前查看页下标
+    view: 'text',                           // 当前视图：'text' | 'table'
+    busy: false,
+    worker: null,                           // Tesseract worker 单例（懒创建）
+    sel: { r: 0, c: 0 },                    // 表格当前选中的单元格（增删行列以它为准）
+  };
+  var ocrProg = { index: 0, total: 0, lastPct: -1 };
+  var ocrTesseractPromise = null;
+  var ocrWorkerPromise = null;
+  var ocrXlsxPromise = null;
+
+  function ocrFindFile(id) {
+    for (var i = 0; i < ocr.files.length; i++) {
+      if (ocr.files[i].id === id) return ocr.files[i];
+    }
+    return null;
+  }
+  function ocrCurrent() {
+    return ocr.results[ocr.index] || null;
+  }
+  function ocrSetStatus(msg) {
+    var el = $('#ocrStatus');
+    if (el) el.textContent = msg;
+  }
+  function ocrSetProgress(pct) {
+    var p = Math.max(0, Math.min(100, Math.round(pct)));
+    var bar = $('#ocrProgress');
+    if (bar) bar.value = p;
+    var txt = $('#ocrProgressText');
+    if (txt) txt.textContent = p + '%';
+  }
+  function ocrSetProgressVisible(on) {
+    var row = $('#ocrProgressRow');
+    if (row) row.hidden = !on;
+  }
+
+  // ---------------- OCR：文本块 → 行 / 单元格 / 表格（与桌面版算法一致） ----------------
+
+  // 规则 0：两端都是英文 / 数字时用一个空格连接，中文等全角字符直接拼接
+  function ocrJoinText(a, b) {
+    a = String(a == null ? '' : a);
+    b = String(b == null ? '' : b);
+    if (!a) return b;
+    if (!b) return a;
+    var tail = a.charAt(a.length - 1);
+    var head = b.charAt(0);
+    if (/[A-Za-z0-9]/.test(tail) && /[A-Za-z0-9]/.test(head)) return a + ' ' + b;
+    return a + b;
+  }
+
+  // 平均字高（所有文本块高度的平均值，兜底 1）
+  function ocrAvgHeight(items) {
+    var sum = 0, n = 0;
+    items.forEach(function (it) {
+      var h = it.y1 - it.y0;
+      if (h > 0) { sum += h; n++; }
+    });
+    return n ? Math.max(1, sum / n) : 1;
+  }
+
+  // 步骤 1：把文本块按 y 中心聚成“行”，行内按 x 排序并把间距很小的块合并成单元格
+  function ocrGroupRows(blocks) {
+    var items = [];
+    (blocks || []).forEach(function (b) {
+      if (!b) return;
+      var text = String(b.text == null ? '' : b.text).replace(/\u00a0/g, ' ').trim();
+      if (!text) return;
+      var x0 = Math.min(Number(b.x0) || 0, Number(b.x1) || 0);
+      var x1 = Math.max(Number(b.x0) || 0, Number(b.x1) || 0);
+      var y0 = Math.min(Number(b.y0) || 0, Number(b.y1) || 0);
+      var y1 = Math.max(Number(b.y0) || 0, Number(b.y1) || 0);
+      items.push({ text: text, x0: x0, x1: x1, y0: y0, y1: y1, cy: (y0 + y1) / 2, h: Math.max(1, y1 - y0) });
+    });
+    if (!items.length) return [];
+
+    // 按 y 中心从上到下排序（同一高度再按 x）
+    items.sort(function (a, b) { return (a.cy - b.cy) || (a.x0 - b.x0); });
+
+    // 同一行：与当前行 y 中心差 ≤ 行高 × 0.6
+    var rows = [];
+    items.forEach(function (it) {
+      var row = rows.length ? rows[rows.length - 1] : null;
+      if (row && Math.abs(it.cy - row.cy) <= Math.max(row.h, it.h) * 0.6) {
+        var n = row.items.length;
+        row.cy = (row.cy * n + it.cy) / (n + 1);
+        row.h = (row.h * n + it.h) / (n + 1);
+        row.items.push(it);
+      } else {
+        rows.push({ cy: it.cy, h: it.h, items: [it] });
+      }
+    });
+
+    // 行内：按 x 排序；水平间距 < 行高 × 0.9 的相邻块合并成一个单元格
+    rows.forEach(function (row) {
+      row.items.sort(function (a, b) { return a.x0 - b.x0; });
+      var cells = [];
+      row.items.forEach(function (it) {
+        var cur = cells.length ? cells[cells.length - 1] : null;
+        if (cur && (it.x0 - cur.x1) < row.h * 0.9) {
+          cur.text = ocrJoinText(cur.text, it.text);
+          cur.x0 = Math.min(cur.x0, it.x0);
+          cur.x1 = Math.max(cur.x1, it.x1);
+          cur.y0 = Math.min(cur.y0, it.y0);
+          cur.y1 = Math.max(cur.y1, it.y1);
+        } else {
+          cells.push({ text: it.text, x0: it.x0, x1: it.x1, y0: it.y0, y1: it.y1 });
+        }
+      });
+      row.cells = cells;
+    });
+    return rows;
+  }
+
+  // 整页纯文本：按行从上到下、行内从左到右，行内单元格用空格连接，保留换行
+  function ocrBlocksToText(blocks) {
+    var rows = ocrGroupRows(blocks);
+    return rows.map(function (row) {
+      var parts = [];
+      row.cells.forEach(function (c) { if (c.text) parts.push(c.text); });
+      return parts.join(' ');
+    }).join('\n').replace(/\n+$/, '');
+  }
+
+  // 把 x 中心落到最近的列区间（落在区间内距离为 0）
+  function ocrColIndex(ivs, cx) {
+    var best = 0, bestD = Infinity;
+    for (var i = 0; i < ivs.length; i++) {
+      var d;
+      if (cx < ivs[i].a) d = ivs[i].a - cx;
+      else if (cx > ivs[i].b) d = cx - ivs[i].b;
+      else d = 0;
+      if (d < bestD) { bestD = d; best = i; }
+      if (d === 0) break;
+    }
+    return best;
+  }
+
+  // 步骤 2：列切分。只在「锚点行」（单元格数正好等于众数列数的行）上收集 x 区间，
+  // 这样跨列的长文本单元格（如合计行「价税合计（大写）：…」）就不会把多列粘成一列。
+  // 做法：区间按 x0 排序，重叠或间隔 ≤ 平均字高 × 1.2 的合并成一个列区间。
+  // 返回 null 表示整页没有多单元格的行（纯文本页），调用方退化为单列。
+  function ocrColumnIntervals(rows, avgH) {
+    var counts = {};
+    rows.forEach(function (row) {
+      var n = row.cells.length;
+      if (n >= 2) counts[n] = (counts[n] || 0) + 1;
+    });
+    var keys = Object.keys(counts).map(Number).sort(function (a, b) { return b - a; });
+    if (!keys.length) return null;
+    // 列数 K：出现 ≥ 2 次的最大列数；都只出现一次时取最大列数
+    var K = 0;
+    for (var i = 0; i < keys.length; i++) {
+      if (counts[keys[i]] >= 2) { K = keys[i]; break; }
+    }
+    if (!K) K = keys[0];
+
+    var ivs = [];
+    rows.forEach(function (row) {
+      if (row.cells.length !== K) return;
+      row.cells.forEach(function (c) { ivs.push({ a: c.x0, b: c.x1 }); });
+    });
+    if (!ivs.length) return null;
+
+    ivs.sort(function (p, q) { return (p.a - q.a) || (p.b - q.b); });
+    var gapTol = avgH * 1.2;
+    var cols = [];
+    ivs.forEach(function (iv) {
+      var last = cols.length ? cols[cols.length - 1] : null;
+      if (last && iv.a <= last.b + gapTol) {
+        last.b = Math.max(last.b, iv.b);
+      } else {
+        cols.push({ a: iv.a, b: iv.b });
+      }
+    });
+    return cols;
+  }
+
+  // 步骤 3~4：生成 行 × 列 二维数组（缺位留空），再裁掉全空的首尾行 / 列
+  function ocrBuildTable(blocks) {
+    var rows = ocrGroupRows(blocks);
+    if (!rows.length) return [];
+
+    var all = [];
+    rows.forEach(function (row) { row.cells.forEach(function (c) { all.push(c); }); });
+    if (!all.length) return [];
+    var avgH = ocrAvgHeight(all);
+
+    var cols = ocrColumnIntervals(rows, avgH);
+    var grid;
+    if (!cols) {
+      // 纯文本页：每行退化成一个单元格（单列），不崩也不丢字
+      grid = rows.map(function (row) {
+        var parts = [];
+        row.cells.forEach(function (c) { if (c.text) parts.push(c.text); });
+        return [parts.join(' ')];
+      });
+    } else {
+      grid = rows.map(function (row) {
+        var arr = [];
+        for (var i = 0; i < cols.length; i++) arr.push('');
+        row.cells.forEach(function (c) {
+          var idx = ocrColIndex(cols, (c.x0 + c.x1) / 2);
+          arr[idx] = arr[idx] ? ocrJoinText(arr[idx], c.text) : c.text;
+        });
+        return arr;
+      });
+    }
+
+    // 裁掉全空的首尾行
+    var rowHasText = function (r) { return r.some(function (v) { return v !== ''; }); };
+    while (grid.length && !rowHasText(grid[0])) grid.shift();
+    while (grid.length && !rowHasText(grid[grid.length - 1])) grid.pop();
+    if (!grid.length) return [];
+
+    // 裁掉全空的首尾列
+    var width = grid[0].length;
+    var colHasText = function (j) { return grid.some(function (r) { return r[j] !== ''; }); };
+    var c0 = 0, c1 = width - 1;
+    while (c0 <= c1 && !colHasText(c0)) c0++;
+    while (c1 >= c0 && !colHasText(c1)) c1--;
+    if (c1 < c0) return [];
+    return grid.map(function (r) { return r.slice(c0, c1 + 1); });
+  }
+
+  // 表格 → TSV（制表符分隔，可直接粘贴进 Excel / WPS）
+  function ocrTableToTsv(rows) {
+    return (rows || []).map(function (row) {
+      return (row || []).map(function (v) {
+        return String(v == null ? '' : v).replace(/[\t\r\n]+/g, ' ').trim();
+      }).join('\t');
+    }).join('\r\n');
+  }
+
+  // Tesseract TSV → 文本块（只取 level=5 的 word 行：left top width height conf text）
+  function ocrBlocksFromTsv(tsv) {
+    var out = [];
+    var lines = String(tsv || '').split(/\r?\n/);
+    for (var i = 1; i < lines.length; i++) {
+      var cols = lines[i].split('\t');
+      if (cols.length < 12) continue;
+      if (String(cols[0]).trim() !== '5') continue;
+      var text = cols.slice(11).join('\t').replace(/\u00a0/g, ' ').trim();
+      if (!text) continue;
+      var left = Number(cols[6]), top = Number(cols[7]), w = Number(cols[8]), h = Number(cols[9]);
+      if (!isFinite(left) || !isFinite(top) || !isFinite(w) || !isFinite(h)) continue;
+      out.push({ text: text, x0: left, y0: top, x1: left + w, y1: top + h });
+    }
+    return out;
+  }
+
+  // ---------------- OCR：引擎加载（懒加载） ----------------
+
+  function ocrBaseUrl() {
+    return new URL(OCR_DIR, window.location.href).href;
+  }
+
+  function ocrLoadTesseract() {
+    if (window.Tesseract) return Promise.resolve(window.Tesseract);
+    if (!ocrTesseractPromise) {
+      ocrTesseractPromise = loadScript(OCR_DIR + 'tesseract.min.js').then(function () {
+        if (!window.Tesseract) throw new Error('OCR 引擎脚本加载后未找到 Tesseract');
+        return window.Tesseract;
+      }).catch(function (err) {
+        ocrTesseractPromise = null;
+        throw new Error('OCR 引擎加载失败：' + ((err && err.message) || err));
+      });
+    }
+    return ocrTesseractPromise;
+  }
+
+  var ocrOnLog = function (m) {
+    if (!ocr.busy || !m) return;
+    var status = String(m.status || '');
+    var p = Number(m.progress);
+    if (!isFinite(p)) p = 0;
+    if (!/recognizing text/i.test(status) || !ocrProg.total) return;
+    var pct = Math.round((ocrProg.index + p) / ocrProg.total * 100);
+    if (pct === ocrProg.lastPct) return;
+    ocrProg.lastPct = pct;
+    ocrSetProgress(pct);
+    ocrSetStatus('正在识别 第 ' + (ocrProg.index + 1) + ' / ' + ocrProg.total + ' 页… ' + Math.round(p * 100) + '%');
+  };
+
+  function ocrLoadWorker() {
+    if (ocr.worker) return Promise.resolve(ocr.worker);
+    if (ocrWorkerPromise) return ocrWorkerPromise;
+    ocrWorkerPromise = ocrLoadTesseract().then(function (T) {
+      var base = ocrBaseUrl();
+      return T.createWorker('chi_sim+eng', 1, {
+        workerPath: base + 'worker.min.js',
+        corePath: base,              // 目录：worker 按 SIMD 支持自动选 simd-lstm / lstm 核心
+        langPath: base + 'lang',     // 目录：chi_sim.traineddata.gz、eng.traineddata.gz
+        logger: ocrOnLog,
+        errorHandler: function (e) { console.warn('OCR worker error:', e); },
+      });
+    }).then(function (w) {
+      ocr.worker = w;
+      return w;
+    }, function (err) {
+      ocrWorkerPromise = null;
+      throw err;
+    });
+    return ocrWorkerPromise;
+  }
+
+  // ---------------- OCR：文件管理 ----------------
+
+  function isOcrImageFile(f) {
+    return !!f && (OCR_IMG_RE.test(f.name || '') || /^image\/(png|jpe?g|webp|bmp|tiff?)$/i.test(f.type || ''));
+  }
+  function isOcrPdfFile(f) {
+    return isPdfFile(f);
+  }
+
+  function ocrPushFile(file, kind, pages, bytes) {
+    var id = uid();
+    ocr.files.push({
+      id: id, file: file, name: file.name, kind: kind, pages: pages,
+      size: file.size || 0, bytes: bytes || null, donePages: 0,
+    });
+    for (var p = 1; p <= pages; p++) {
+      ocr.pages.push({ fileId: id, page: p, total: pages, name: file.name, kind: kind });
+    }
+  }
+
+  function ocrAddFiles(fileList) {
+    var files = Array.prototype.slice.call(fileList || []);
+    if (!files.length) return Promise.resolve();
+    if (ocr.busy) { toast('正在识别中，等识别完成后再添加文件', 'warn'); return Promise.resolve(); }
+
+    var jobs = [], ignored = 0;
+    files.forEach(function (f) {
+      if (isOcrPdfFile(f) || isOcrImageFile(f)) jobs.push(f);
+      else ignored++;
+    });
+    if (ignored) toast('已忽略 ' + ignored + ' 个不支持的文件（OCR 只接受图片或 PDF）', 'warn');
+    if (!jobs.length) {
+      toast('OCR 识别只接受图片（jpg / png / bmp / webp / tif）或 PDF 文件', 'warn');
+      return Promise.resolve();
+    }
+
+    var added = 0, failed = 0, failedNote = '';
+    var chain = Promise.resolve();
+    jobs.forEach(function (f) {
+      chain = chain.then(function () {
+        ocrSetStatus('正在读取：' + f.name + ' …');
+        if (isOcrPdfFile(f)) {
+          return f.arrayBuffer().then(function (buf) {
+            var bytes = new Uint8Array(buf);
+            return window.pdfjsLib.getDocument(pdfjsOptions(bytes.slice())).promise.then(function (doc) {
+              var pages = doc.numPages;
+              try { doc.destroy(); } catch (e) {}
+              if (!pages) throw new Error('该 PDF 是空文件（0 页）');
+              ocrPushFile(f, 'pdf', pages, bytes);
+              added++;
+            });
+          }).catch(function (e) {
+            console.warn('读取 PDF 失败', f.name, e);
+            failed++;
+            failedNote = f.name + '（' + friendlyPdfError(e) + '）';
+            toast('「' + f.name + '」无法读取：' + friendlyPdfError(e), 'err');
+          });
+        }
+        // 图片：先解码一次，确认浏览器能读（损坏 / 不支持的格式这里就报错）
+        return imageDims(f).then(function () {
+          ocrPushFile(f, 'image', 1, null);
+          added++;
+        }).catch(function (e) {
+          console.warn('读取图片失败', f.name, e);
+          failed++;
+          failedNote = f.name + '（不是有效的图片，或格式不受浏览器支持）';
+          toast('「' + f.name + '」无法读取：不是有效的图片，或格式不受浏览器支持（TIFF 请先转成 PNG / JPG）', 'err');
+        });
+      });
+    });
+
+    return chain.then(function () {
+      ocrRefresh();
+      ocrRenderPage();
+      if (added) {
+        var tail = failed ? '（另有 ' + failed + ' 个文件读取失败）' : '';
+        ocrSetStatus('已添加 ' + added + ' 个文件，共 ' + ocr.pages.length + ' 页' + tail + '；点击「开始识别」开始（首次识别要加载 OCR 引擎与中英文语言包，需要几秒）');
+      } else {
+        // 一个都没添加成功：把状态栏从「正在读取：…」复位成明确的提示（再传正常文件可继续）
+        var msgs = [];
+        if (failed) msgs.push('读取失败：' + failedNote);
+        if (ignored) msgs.push('已忽略 ' + ignored + ' 个不支持的文件（OCR 只接受图片或 PDF）');
+        ocrSetStatus(msgs.length ? msgs.join('；') + '。请检查文件后重试' : '没有添加任何文件，请检查文件后重试');
+      }
+    });
+  }
+
+  function ocrRemoveFile(id) {
+    if (ocr.busy) return;
+    var pages = [], results = [];
+    ocr.pages.forEach(function (p, i) {
+      if (p.fileId === id) return;
+      pages.push(p);
+      results.push(ocr.results[i]);
+    });
+    ocr.pages = pages;
+    ocr.results = results;
+    ocr.files = ocr.files.filter(function (f) { return f.id !== id; });
+    if (ocr.index >= ocr.pages.length) ocr.index = Math.max(0, ocr.pages.length - 1);
+    ocrRenderPage();
+    ocrRefresh();
+  }
+
+  function ocrClearAll() {
+    if (ocr.busy) { toast('正在识别中，等识别完成后再清空', 'warn'); return; }
+    ocr.files = [];
+    ocr.pages = [];
+    ocr.results = [];
+    ocr.index = 0;
+    ocr.sel = { r: 0, c: 0 };
+    ocrProg.lastPct = -1;
+    ocrSetProgress(0);
+    ocrSetProgressVisible(false);
+    ocrRenderPage();
+    ocrRefresh();
+    ocrSetStatus('已清空。请添加图片或 PDF，然后点击「开始识别」');
+  }
+
+  // ---------------- OCR：界面刷新 ----------------
+
+  function ocrUpdateActionState() {
+    var off = ocr.busy || !ocr.results[ocr.index];
+    ['#ocrCopyText', '#ocrCopyTable', '#ocrExportWord', '#ocrExportExcel', '#ocrExportTxt'].forEach(function (sel) {
+      var el = $(sel);
+      if (el) el.disabled = off;
+    });
+  }
+
+  function ocrRefresh() {
+    var files = ocr.files;
+    var box = $('#ocrListBox');
+    if (box) box.hidden = files.length === 0;
+
+    var list = $('#ocrFileList');
+    if (list) {
+      list.innerHTML = files.map(function (f, i) {
+        var kindLabel = f.kind === 'pdf' ? 'PDF' : 'IMG';
+        var sub = (f.kind === 'pdf' ? 'PDF · 共 ' + f.pages + ' 页' : '图片 · 1 页') +
+          ' · ' + fmtSize(f.size) +
+          (f.donePages ? ' · 已识别 ' + f.donePages + '/' + f.pages + ' 页' : ' · 未识别');
+        return '' +
+          '<div class="file-row" data-id="' + f.id + '" role="listitem">' +
+            '<span class="row-idx">' + pad2(i + 1) + '</span>' +
+            '<span class="file-ico ' + (f.kind === 'pdf' ? 'pdf' : 'img') + '">' + kindLabel + '</span>' +
+            '<div class="row-main">' +
+              '<div class="row-name" title="' + esc(f.name) + '">' + esc(f.name) + '</div>' +
+              '<div class="row-sub">' + esc(sub) + '</div>' +
+            '</div>' +
+            '<div class="row-actions">' +
+              '<button class="icon-act danger" type="button" data-act="del" title="移除"' + (ocr.busy ? ' disabled' : '') + '>×</button>' +
+            '</div>' +
+          '</div>';
+      }).join('');
+    }
+
+    var total = ocr.pages.length;
+    var done = ocr.results.filter(Boolean).length;
+    var cnt = $('#ocrCount');
+    if (cnt) cnt.textContent = '已添加 ' + files.length + ' 个文件 · 共 ' + total + ' 页';
+    var est = $('#ocrEstimate');
+    if (est) {
+      est.textContent = files.length
+        ? total + ' 页' + (done ? ' · 已识别 ' + done + ' 页' : ' · 还没开始识别')
+        : '还没有添加文件';
+    }
+    var run = $('#ocrRun');
+    if (run) {
+      run.disabled = ocr.busy || total === 0;
+      run.textContent = ocr.busy ? '识别中…' : (done ? '重新识别' : '开始识别');
+    }
+    var clr = $('#ocrClear');
+    if (clr) clr.disabled = ocr.busy;
+    ocrUpdateActionState();
+  }
+
+  function ocrSetView(view) {
+    ocr.view = view === 'table' ? 'table' : 'text';
+    var pt = $('#ocrPaneText'), pb = $('#ocrPaneTable');
+    if (pt) pt.hidden = ocr.view !== 'text';
+    if (pb) pb.hidden = ocr.view !== 'table';
+    var bt = $('#ocrViewText'), bb = $('#ocrViewTable');
+    if (bt) bt.classList.toggle('active', ocr.view === 'text');
+    if (bb) bb.classList.toggle('active', ocr.view === 'table');
+  }
+
+  function ocrRenderTable(rows) {
+    var table = $('#ocrTable');
+    if (!table) return;
+    var data = (rows || []).map(function (r) { return (r || []).slice(); });
+    if (!data.length) data = [['']];
+    var width = 0;
+    data.forEach(function (r) { width = Math.max(width, r.length); });
+    if (!width) width = 1;
+    var html = '';
+    data.forEach(function (row, r) {
+      html += '<tr>';
+      for (var c = 0; c < width; c++) {
+        var v = row[c] == null ? '' : String(row[c]);
+        html += '<td contenteditable="true" data-r="' + r + '" data-c="' + c + '">' + esc(v) + '</td>';
+      }
+      html += '</tr>';
+    });
+    table.innerHTML = html;
+    ocrMarkCell();
+  }
+
+  function ocrReadTable() {
+    var table = $('#ocrTable');
+    if (!table) return [];
+    var rows = [];
+    Array.prototype.forEach.call(table.rows, function (tr) {
+      var row = [];
+      Array.prototype.forEach.call(tr.cells, function (td) {
+        var v = String(td.textContent == null ? '' : td.textContent)
+          .replace(/\u00a0/g, ' ').replace(/[\r\n]+/g, ' ').trim();
+        row.push(v);
+      });
+      rows.push(row);
+    });
+    return rows;
+  }
+
+  function ocrMarkCell() {
+    var table = $('#ocrTable');
+    if (!table) return;
+    Array.prototype.forEach.call(table.querySelectorAll('td'), function (td) {
+      var on = (Number(td.dataset.r) === ocr.sel.r && Number(td.dataset.c) === ocr.sel.c);
+      td.classList.toggle('sel', on);
+    });
+  }
+
+  function ocrFocusCell(r, c) {
+    var table = $('#ocrTable');
+    if (!table) return false;
+    var td = table.querySelector('td[data-r="' + r + '"][data-c="' + c + '"]');
+    if (!td) return false;
+    td.focus();
+    ocr.sel = { r: r, c: c };
+    ocrMarkCell();
+    return true;
+  }
+
+  // 把界面上（用户可能已修改过）的文字与表格存回当前页结果
+  function ocrSaveEdits() {
+    var res = ocr.results[ocr.index];
+    if (!res) return;
+    var ta = $('#ocrText');
+    if (ta) res.text = ta.value;
+    var rows = ocrReadTable();
+    var hasAny = rows.some(function (r) { return r.some(function (v) { return v !== ''; }); });
+    if (hasAny || (res.table && res.table.length)) res.table = rows;
+  }
+
+  function ocrRenderPage() {
+    var total = ocr.pages.length;
+    var res = ocrCurrent();
+    var pg = ocr.pages[ocr.index] || null;
+    var info = $('#ocrPageInfo');
+    if (info) {
+      info.textContent = total
+        ? '第 ' + (ocr.index + 1) + ' / ' + total + ' 页' + (pg ? ' · ' + pg.name + (pg.total > 1 ? '（第 ' + pg.page + ' 页）' : '') : '')
+        : '第 1 / 1 页';
+    }
+    var info2 = $('#ocrPageInfo2');
+    if (info2) info2.textContent = total ? String(ocr.index + 1) : '1';
+    var prev = $('#ocrPrevPage'), next = $('#ocrNextPage');
+    if (prev) prev.disabled = ocr.busy || ocr.index <= 0;
+    if (next) next.disabled = ocr.busy || ocr.index >= total - 1;
+
+    var box = $('#ocrResult');
+    if (box) box.hidden = !res;
+    var img = $('#ocrPreviewImg');
+    var ta = $('#ocrText');
+    if (!res) {
+      if (img) img.removeAttribute('src');
+      if (ta) ta.value = '';
+      ocrRenderTable([]);
+      ocrSetView(ocr.view);
+      ocrUpdateActionState();
+      return;
+    }
+    if (img) img.src = res.previewUrl || '';
+    if (ta) ta.value = res.text || '';
+    ocrRenderTable(res.table || []);
+    ocrSetView(ocr.view);
+    ocrUpdateActionState();
+  }
+
+  function ocrGoto(delta) {
+    if (ocr.busy) return;
+    var n = ocr.pages.length;
+    if (!n) return;
+    var next = ocr.index + delta;
+    if (next < 0 || next >= n) return;
+    ocrSaveEdits();
+    ocr.index = next;
+    ocr.sel = { r: 0, c: 0 };
+    ocrRenderPage();
+  }
+
+  // 表格增删行列（以当前选中的单元格为基准）
+  function ocrTableOp(op) {
+    if (ocr.busy) return;
+    var res = ocrCurrent();
+    if (!res) { toast('还没有识别结果', 'warn'); return; }
+    ocrSaveEdits();
+    var rows = ocrReadTable();
+    if (!rows.length) rows = [['']];
+    var width = 0;
+    rows.forEach(function (r) { width = Math.max(width, r.length); });
+    rows.forEach(function (r) { while (r.length < width) r.push(''); });
+    var r0 = Math.max(0, Math.min(rows.length - 1, ocr.sel.r));
+    var c0 = Math.max(0, Math.min(width - 1, ocr.sel.c));
+
+    if (op === 'addRow') {
+      rows.splice(r0 + 1, 0, new Array(width).fill(''));
+      ocr.sel = { r: r0 + 1, c: c0 };
+    } else if (op === 'delRow') {
+      if (rows.length <= 1) rows[0] = rows[0].map(function () { return ''; });
+      else rows.splice(r0, 1);
+      ocr.sel = { r: Math.max(0, Math.min(rows.length - 1, r0)), c: c0 };
+    } else if (op === 'addCol') {
+      rows.forEach(function (row) { row.splice(c0 + 1, 0, ''); });
+      ocr.sel = { r: r0, c: c0 + 1 };
+    } else if (op === 'delCol') {
+      if (width <= 1) {
+        rows.forEach(function (row) { row[0] = ''; });
+        ocr.sel = { r: r0, c: 0 };
+      } else {
+        rows.forEach(function (row) { row.splice(c0, 1); });
+        ocr.sel = { r: r0, c: Math.max(0, Math.min(width - 2, c0)) };
+      }
+    }
+    res.table = rows;
+    ocrRenderTable(rows);
+    ocrSetStatus('表格已修改为 ' + rows.length + ' 行 × ' + rows[0].length + ' 列；复制表格与导出 Excel 都会使用修改后的内容');
+  }
+
+  // ---------------- OCR：页面栅格化 + 识别 ----------------
+
+  // 图片最长边缩放系数：太小的图放大一点（提升识别率），太大的缩到 4200 以内
+  function ocrScaleFactor(maxSide) {
+    if (!(maxSide > 0)) return 1;
+    if (maxSide < 1600) return Math.min(2, 1600 / maxSide);
+    if (maxSide > 4200) return 4200 / maxSide;
+    return 1;
+  }
+
+  function ocrDrawToCanvas(src, w, h, factor) {
+    var cw = Math.max(1, Math.round(w * factor));
+    var ch = Math.max(1, Math.round(h * factor));
+    var canvas = document.createElement('canvas');
+    canvas.width = cw;
+    canvas.height = ch;
+    var ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, cw, ch);
+    ctx.drawImage(src, 0, 0, cw, ch);
+    return canvas;
+  }
+
+  // 把一页（图片或 PDF 页）渲染成用于识别的 canvas，并把估算的 DPI 挂在 canvas.__ocrDpi 上
+  // （Tesseract 会按 DPI 做版面分析；不告诉它 DPI 时它自己估算，偶尔会估偏而漏识别整列，
+  //   所以这里按「像素/原始尺寸」给一个 96~400 之间的合理值）
+  async function ocrPageCanvas(pg) {
+    var file = ocrFindFile(pg.fileId);
+    if (!file) throw new Error('找不到对应的文件，可能已被移除');
+    if (pg.kind === 'image') {
+      var bmp = await createImageBitmap(file.file);
+      var f = ocrScaleFactor(Math.max(bmp.width, bmp.height));
+      var canvas = ocrDrawToCanvas(bmp, bmp.width, bmp.height, f);
+      if (bmp.close) bmp.close();
+      canvas.__ocrDpi = Math.max(96, Math.min(400, Math.round(96 * f)));
+      return canvas;
+    }
+    var bytes = file.bytes;
+    if (!bytes) {
+      bytes = new Uint8Array(await file.file.arrayBuffer());
+      file.bytes = bytes;
+    }
+    var doc = await window.pdfjsLib.getDocument(pdfjsOptions(bytes.slice())).promise;
+    try {
+      var page = await doc.getPage(pg.page);
+      var base = page.getViewport({ scale: 1 });
+      // A4 页面按最长边约 2200px（≈250 DPI）栅格化，Tesseract 在这个尺寸下效果最好
+      var factor = Math.min(4, Math.max(1.2, 2200 / Math.max(base.width, base.height)));
+      var vp = page.getViewport({ scale: factor });
+      var canvas2 = document.createElement('canvas');
+      canvas2.width = Math.ceil(vp.width);
+      canvas2.height = Math.ceil(vp.height);
+      var ctx = canvas2.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas2.width, canvas2.height);
+      await page.render({ canvasContext: ctx, viewport: vp }).promise;
+      canvas2.__ocrDpi = Math.max(96, Math.min(400, Math.round(72 * factor)));
+      return canvas2;
+    } finally {
+      try { doc.destroy(); } catch (e) {}
+    }
+  }
+
+  // 生成一张小的预览图（jpeg dataURL，最长边 900px）
+  function ocrPreviewDataUrl(canvas) {
+    var m = Math.max(canvas.width, canvas.height) || 1;
+    var f = Math.min(1, 900 / m);
+    var c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(canvas.width * f));
+    c.height = Math.max(1, Math.round(canvas.height * f));
+    var ctx = c.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(canvas, 0, 0, c.width, c.height);
+    var url = c.toDataURL('image/jpeg', 0.72);
+    c.width = 0;
+    c.height = 0;
+    return url;
+  }
+
+  async function ocrRecognizeCanvas(worker, canvas) {
+    // PSM 3（自动分块）对「正文 + 表格」混排的页面效果最好；只取文字 + TSV（词级坐标）
+    // user_defined_dpi：明确告诉 Tesseract 这张图的 DPI，避免它自己估算偏了导致整列漏识别
+    var dpi = canvas.__ocrDpi || 200;
+    var out = await worker.recognize(canvas, { tessedit_pageseg_mode: '3', user_defined_dpi: String(dpi) }, {
+      text: true, blocks: false, hocr: false, tsv: true, box: false, unlv: false, osd: false,
+      pdf: false, imageColor: false, imageGrey: false, imageBinary: false, debug: false,
+      layoutBlocks: false,
+    });
+    var data = (out && out.data) || {};
+    return { text: String(data.text || ''), tsv: String(data.tsv || '') };
+  }
+
+  async function runOcr() {
+    if (ocr.busy) return;
+    if (!ocr.pages.length) { toast('请先添加图片或 PDF', 'warn'); return; }
+
+    ocr.busy = true;
+    ocrProg.total = ocr.pages.length;
+    ocrProg.index = 0;
+    ocrProg.lastPct = -1;
+    ocrSetProgressVisible(true);
+    ocrSetProgress(0);
+    ocrRefresh();
+
+    var total = ocr.pages.length;
+    try {
+      ocrSetStatus('正在加载 OCR 引擎（首次使用需要加载中英文语言包，请稍候）…');
+      await nextFrame();
+      var worker = await ocrLoadWorker();
+
+      for (var i = 0; i < total; i++) {
+        var pg = ocr.pages[i];
+        ocrProg.index = i;
+        ocrSetProgress(Math.round(i / total * 100));
+        ocrSetStatus('正在识别 第 ' + (i + 1) + ' / ' + total + ' 页…');
+        await nextFrame();
+
+        var canvas, preview;
+        try {
+          canvas = await ocrPageCanvas(pg);
+          preview = ocrPreviewDataUrl(canvas);
+        } catch (e) {
+          console.warn('渲染页面失败', pg.name, pg.page, e);
+          ocr.results[i] = { text: '', table: [], previewUrl: '', error: true };
+          toast('「' + pg.name + '」第 ' + pg.page + ' 页无法读取：' + ((e && e.message) || e), 'err');
+          continue;
+        }
+
+        try {
+          var rec = await ocrRecognizeCanvas(worker, canvas);
+          var blocks = ocrBlocksFromTsv(rec.tsv);
+          var text = ocrBlocksToText(blocks);
+          if (!text && rec.text) text = rec.text.replace(/\r\n/g, '\n').replace(/\n+$/, '');
+          ocr.results[i] = { text: text, table: ocrBuildTable(blocks), previewUrl: preview };
+        } catch (e) {
+          console.warn('识别失败', pg.name, pg.page, e);
+          ocr.results[i] = { text: '', table: [], previewUrl: preview, error: true };
+          toast('「' + pg.name + '」第 ' + pg.page + ' 页识别失败：' + ((e && e.message) || e), 'err');
+        }
+        canvas.width = 0;
+        canvas.height = 0;
+
+        // 统计该文件已识别页数
+        var file = ocrFindFile(pg.fileId);
+        if (file) {
+          var n = 0;
+          for (var k = 0; k < total; k++) {
+            if (ocr.pages[k].fileId === pg.fileId && ocr.results[k]) n++;
+          }
+          file.donePages = n;
+        }
+        ocrSetProgress(Math.round((i + 1) / total * 100));
+        if (i === ocr.index || i === 0) ocrRenderPage();
+        ocrRefresh();
+        await nextFrame();
+      }
+
+      var okCount = ocr.results.filter(Boolean).length;
+      ocrSetStatus('识别完成：共 ' + okCount + ' / ' + total + ' 页，当前显示第 ' + (ocr.index + 1) + ' / ' + total +
+        ' 页；可用「上一页 / 下一页」切换查看，识别结果请核对（尤其是金额与编号）');
+      toast('识别完成：' + okCount + ' / ' + total + ' 页', 'ok');
+    } catch (err) {
+      console.error('OCR 识别失败', err);
+      ocrSetStatus('识别失败：' + ((err && err.message) || err));
+      toast('识别失败：' + ((err && err.message) || err), 'err');
+    } finally {
+      ocr.busy = false;
+      ocrSetProgressVisible(false);
+      ocrRefresh();
+      ocrRenderPage();
+    }
+  }
+
+  // ---------------- OCR：复制 ----------------
+
+  function ocrCopyToClipboard(text) {
+    return new Promise(function (resolve, reject) {
+      var done = function () { resolve(true); };
+      var fallback = function () {
+        try {
+          var ta = document.createElement('textarea');
+          ta.value = text;
+          ta.setAttribute('readonly', 'readonly');
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          ta.style.top = '0';
+          document.body.appendChild(ta);
+          ta.focus();
+          ta.select();
+          var ok = false;
+          try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+          document.body.removeChild(ta);
+          if (ok) done();
+          else reject(new Error('浏览器不支持写入剪贴板'));
+        } catch (e) {
+          reject(e);
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText && window.isSecureContext) {
+        navigator.clipboard.writeText(text).then(done, fallback);
+      } else {
+        fallback();
+      }
+    });
+  }
+
+  function ocrDoCopyText() {
+    if (ocr.busy) return;
+    ocrSaveEdits();
+    var res = ocrCurrent();
+    if (!res) { toast('还没有识别结果', 'warn'); return; }
+    var ta = $('#ocrText');
+    var text = res.text || '';
+    // 文字框里选中了部分文字时，只复制选中的部分
+    if (ta && ta.selectionStart !== ta.selectionEnd && ta.value.slice(ta.selectionStart, ta.selectionEnd)) {
+      text = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+    }
+    if (!text) { toast('当前页没有可复制的文字', 'warn'); return; }
+    ocrCopyToClipboard(text).then(function () {
+      toast('已复制文字（' + text.length + ' 个字符）', 'ok');
+      ocrSetStatus('已复制当前页文字（' + text.length + ' 个字符）到剪贴板');
+    }, function (err) {
+      toast('复制失败：' + ((err && err.message) || err) + '；可手动选中文字后按 Ctrl+C', 'err');
+    });
+  }
+
+  function ocrDoCopyTable() {
+    if (ocr.busy) return;
+    ocrSaveEdits();
+    var res = ocrCurrent();
+    if (!res) { toast('还没有识别结果', 'warn'); return; }
+    var tsv = ocrTableToTsv(ocrReadTable());
+    if (!tsv.replace(/[\t\r\n]/g, '')) { toast('当前页没有表格内容', 'warn'); return; }
+    ocrCopyToClipboard(tsv).then(function () {
+      toast('已复制表格（TSV，可直接粘贴到 Excel / WPS）', 'ok');
+      ocrSetStatus('已复制当前页表格（TSV，制表符分隔）到剪贴板');
+    }, function (err) {
+      toast('复制失败：' + ((err && err.message) || err), 'err');
+    });
+  }
+
+  // ---------------- OCR：导出 ----------------
+
+  function ocrTimestamp() {
+    var d = new Date();
+    return '' + d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '_' +
+      pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+  }
+  // 文件名：OCR识别_日期_时间.docx；多页时带上“第N页”（导出的是当前查看页）
+  function ocrFileName(ext) {
+    var base = 'OCR识别_' + ocrTimestamp();
+    if (ocr.pages.length > 1) base += '_第' + (ocr.index + 1) + '页';
+    return base + '.' + ext;
+  }
+
+  function ocrExportTxt() {
+    if (ocr.busy) return;
+    ocrSaveEdits();
+    var res = ocrCurrent();
+    if (!res) { toast('还没有识别结果', 'warn'); return; }
+    var name = ocrFileName('txt');
+    downloadBlob(new Blob([res.text || ''], { type: 'text/plain;charset=utf-8' }), name);
+    toast('已导出 TXT：' + name, 'ok');
+    ocrSetStatus('已导出纯文本（当前页）：' + name);
+  }
+
+  // XML 转义（同时去掉 XML 1.0 不允许的控制字符）
+  function ocrXmlEsc(s) {
+    return String(s == null ? '' : s)
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  var OCR_DOCX_CONTENT_TYPES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+    '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+    '<Default Extension="xml" ContentType="application/xml"/>' +
+    '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>' +
+    '<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/>' +
+    '</Types>';
+
+  var OCR_DOCX_RELS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>' +
+    '</Relationships>';
+
+  var OCR_DOCX_DOC_RELS = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+    '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
+    '</Relationships>';
+
+  var OCR_DOCX_STYLES = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+    '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+    '<w:docDefaults><w:rPrDefault><w:rPr>' +
+    '<w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="宋体" w:cs="Times New Roman"/>' +
+    '<w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr></w:rPrDefault>' +
+    '<w:pPrDefault><w:pPr><w:spacing w:after="0" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>' +
+    '<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>' +
+    '</w:styles>';
+
+  var OCR_DOCX_RPR = '<w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="宋体" w:cs="Times New Roman"/>' +
+    '<w:sz w:val="21"/><w:szCs w:val="21"/></w:rPr>';
+
+  // 一行文本 → 一个 <w:p> 段落（\t 转成 <w:tab/>）
+  function ocrDocxParagraph(line) {
+    var text = String(line == null ? '' : line);
+    var parts = text.split('\t');
+    var runs = '';
+    for (var i = 0; i < parts.length; i++) {
+      if (i > 0) runs += '<w:r>' + OCR_DOCX_RPR + '<w:tab/></w:r>';
+      if (parts[i] !== '') runs += '<w:r>' + OCR_DOCX_RPR + '<w:t xml:space="preserve">' + ocrXmlEsc(parts[i]) + '</w:t></w:r>';
+    }
+    return '<w:p>' + runs + '</w:p>';
+  }
+
+  function ocrBuildDocxXml(text) {
+    var lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+    var body = lines.map(ocrDocxParagraph).join('');
+    if (!body) body = '<w:p/>';
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
+      '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">' +
+      '<w:body>' + body +
+      '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>' +
+      '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="851" w:footer="992" w:gutter="0"/>' +
+      '</w:sectPr></w:body></w:document>';
+  }
+
+  function ocrExportDocx() {
+    if (ocr.busy) return;
+    ocrSaveEdits();
+    var res = ocrCurrent();
+    if (!res) { toast('还没有识别结果', 'warn'); return; }
+    if (typeof window.JSZip === 'undefined') { toast('Word 组件（JSZip）还没加载好，请稍后重试', 'warn'); return; }
+    try {
+      var zip = new window.JSZip();
+      zip.file('[Content_Types].xml', OCR_DOCX_CONTENT_TYPES);
+      zip.file('_rels/.rels', OCR_DOCX_RELS);
+      zip.file('word/document.xml', ocrBuildDocxXml(res.text || ''));
+      zip.file('word/_rels/document.xml.rels', OCR_DOCX_DOC_RELS);
+      zip.file('word/styles.xml', OCR_DOCX_STYLES);
+      zip.generateAsync({
+        type: 'blob',
+        mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        compression: 'DEFLATE',
+      }).then(function (blob) {
+        var name = ocrFileName('docx');
+        downloadBlob(blob, name);
+        toast('已导出 Word：' + name, 'ok');
+        ocrSetStatus('已导出 Word（当前页，含编辑后的文字）：' + name);
+      }, function (err) {
+        console.error('导出 Word 失败', err);
+        toast('导出 Word 失败：' + ((err && err.message) || err), 'err');
+      });
+    } catch (e) {
+      console.error('导出 Word 失败', e);
+      toast('导出 Word 失败：' + ((e && e.message) || e), 'err');
+    }
+  }
+
+  function ocrEnsureXlsx() {
+    if (window.XLSX) return Promise.resolve(window.XLSX);
+    if (!ocrXlsxPromise) {
+      ocrXlsxPromise = loadScript(OCR_XLSX_URL).then(function () {
+        if (!window.XLSX) throw new Error('Excel 组件加载后未找到 XLSX');
+        return window.XLSX;
+      }).catch(function (err) {
+        ocrXlsxPromise = null;
+        throw new Error('Excel 组件加载失败：' + ((err && err.message) || err));
+      });
+    }
+    return ocrXlsxPromise;
+  }
+
+  // 显示宽度：中日韩字符按 2 个字符宽计算，用来估列宽
+  function ocrTextWidth(s) {
+    var w = 0;
+    var str = String(s == null ? '' : s);
+    for (var i = 0; i < str.length; i++) {
+      var code = str.charCodeAt(i);
+      w += (code >= 0x2E80 && code <= 0xFFEF) ? 2 : 1;
+    }
+    return w;
+  }
+
+  function ocrExportExcel() {
+    if (ocr.busy) return;
+    ocrSaveEdits();
+    var res = ocrCurrent();
+    if (!res) { toast('还没有识别结果', 'warn'); return; }
+    ocrEnsureXlsx().then(function (XLSX) {
+      var rows = ocrReadTable();
+      var hasAny = rows.some(function (r) { return r.some(function (v) { return v !== ''; }); });
+      if (!hasAny) rows = [['']];
+      // 全部按文本写入，金额 / 编号保持原样（不会被 Excel 转成数字或科学计数法）
+      var ws = XLSX.utils.aoa_to_sheet(rows);
+      var widths = [];
+      rows.forEach(function (row) {
+        row.forEach(function (v, c) {
+          var len = ocrTextWidth(v);
+          widths[c] = Math.max(widths[c] || 0, len);
+        });
+      });
+      ws['!cols'] = widths.map(function (w) { return { wch: Math.min(48, Math.max(8, (w || 0) + 2)) }; });
+      var wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'OCR识别');
+      var buf = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      var name = ocrFileName('xlsx');
+      downloadBlob(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), name);
+      toast('已导出 Excel：' + name, 'ok');
+      ocrSetStatus('已导出 Excel（当前页表格，含编辑后的内容）：' + name);
+    }, function (err) {
+      console.error('导出 Excel 失败', err);
+      toast('导出 Excel 失败：' + ((err && err.message) || err), 'err');
+    }).catch(function (err) {
+      console.error('导出 Excel 失败', err);
+      toast('导出 Excel 失败：' + ((err && err.message) || err), 'err');
+    });
+  }
+
+  // ---------------- OCR：初始化 ----------------
+
+  function initOcr() {
+    var input = $('#ocrInput');
+    var pick = $('#ocrPick');
+    var drop = $('#ocrDrop');
+    if (!input || !pick || !drop) return;
+
+    pick.addEventListener('click', function (e) { e.stopPropagation(); input.click(); });
+    input.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(input.files || []);
+      input.value = '';
+      ocrAddFiles(files);
+    });
+    drop.addEventListener('click', function (e) {
+      if (e.target.closest('button')) return;
+      input.click();
+    });
+
+    $('#ocrRun').addEventListener('click', function () { runOcr(); });
+    $('#ocrClear').addEventListener('click', function () { ocrClearAll(); });
+
+    $('#ocrFileList').addEventListener('click', function (e) {
+      var btn = e.target.closest('button[data-act="del"]');
+      if (!btn || ocr.busy) return;
+      var row = btn.closest('.file-row');
+      if (row) ocrRemoveFile(row.dataset.id);
+    });
+
+    $('#ocrPrevPage').addEventListener('click', function () { ocrGoto(-1); });
+    $('#ocrNextPage').addEventListener('click', function () { ocrGoto(1); });
+    $('#ocrViewText').addEventListener('click', function () { ocrSetView('text'); });
+    $('#ocrViewTable').addEventListener('click', function () { ocrSetView('table'); });
+
+    // 表格：记录选中的单元格；Enter 跳到下一格（避免单元格里换行导致导出串行）
+    var table = $('#ocrTable');
+    table.addEventListener('focusin', function (e) {
+      var td = e.target.closest ? e.target.closest('td') : null;
+      if (!td) return;
+      ocr.sel = { r: Number(td.dataset.r) || 0, c: Number(td.dataset.c) || 0 };
+      ocrMarkCell();
+    });
+    table.addEventListener('click', function (e) {
+      var td = e.target.closest ? e.target.closest('td') : null;
+      if (!td) return;
+      ocr.sel = { r: Number(td.dataset.r) || 0, c: Number(td.dataset.c) || 0 };
+      ocrMarkCell();
+    });
+    table.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        if (!ocrFocusCell(ocr.sel.r, ocr.sel.c + 1)) ocrFocusCell(ocr.sel.r + 1, 0);
+      }
+    });
+
+    $('#ocrAddRow').addEventListener('click', function () { ocrTableOp('addRow'); });
+    $('#ocrDelRow').addEventListener('click', function () { ocrTableOp('delRow'); });
+    $('#ocrAddCol').addEventListener('click', function () { ocrTableOp('addCol'); });
+    $('#ocrDelCol').addEventListener('click', function () { ocrTableOp('delCol'); });
+
+    $('#ocrCopyText').addEventListener('click', function () { ocrDoCopyText(); });
+    $('#ocrCopyTable').addEventListener('click', function () { ocrDoCopyTable(); });
+    $('#ocrExportWord').addEventListener('click', function () { ocrExportDocx(); });
+    $('#ocrExportExcel').addEventListener('click', function () { ocrExportExcel(); });
+    $('#ocrExportTxt').addEventListener('click', function () { ocrExportTxt(); });
+
+    ocrRenderPage();
+    ocrRefresh();
+  }
+
+  // 只读调试入口（自动化测试 / 排查用，不影响页面功能）
+  window.__ocrDebug = {
+    blocksFromTsv: ocrBlocksFromTsv,
+    groupRows: ocrGroupRows,
+    blocksToText: ocrBlocksToText,
+    buildTable: ocrBuildTable,
+    tableToTsv: ocrTableToTsv,
+  };
+
+  // ======================================================================
+  // 六、拖拽支持（四个面板各自接收，按当前页签自动分派）
   // ======================================================================
   function bindDrop(panelSel, handler) {
     var panel = $(panelSel);
@@ -2434,10 +3598,15 @@
     showSplitSource(pdfs[0]);
   }
 
+  function onDropOcr(files) {
+    ocrAddFiles(files);
+  }
+
   function initDrop() {
     bindDrop('#panel-layout', onDropLayout);
     bindDrop('#panel-merge', onDropMerge);
     bindDrop('#panel-split', onDropSplit);
+    bindDrop('#panel-ocr', onDropOcr);
 
     // 拖到页面其他位置时不要直接打开文件
     ['dragover', 'drop'].forEach(function (ev) {
@@ -2531,6 +3700,7 @@
       initLayout();
       initMerge();
       initSplit();
+      initOcr();
       initDrop();
     });
   }

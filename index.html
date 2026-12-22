@@ -3,11 +3,11 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>小a的牛马工具站 — 图片排版生成 PDF · PDF 合并 · PDF 拆分</title>
-  <meta name="description" content="小a的牛马工具站：多张图片按 2/3/4 张每页排成 A4 横向 PDF，多个 PDF 原样合并，PDF 按页或按范围拆分。支持网页在线使用与 Windows 桌面版，文件仅在本地处理。">
+  <title>小a的牛马工具站 — 图片排版生成 PDF · PDF 合并 · PDF 拆分 · OCR 识别</title>
+  <meta name="description" content="小a的牛马工具站：多张图片按 2/3/4 张每页排成 A4 横向 PDF，多个 PDF 原样合并，PDF 按页或按范围拆分，图片/PDF 本地 OCR 识别文字与表格并导出 Word / Excel / TXT。支持网页在线使用与 Windows 桌面版，文件仅在本地处理。">
   <meta name="theme-color" content="#5b5cf0">
-  <meta property="og:title" content="小a的牛马工具站 — 图片排版生成 PDF · PDF 合并 · PDF 拆分">
-  <meta property="og:description" content="小a的牛马工具站：图片排版、PDF 合并与 PDF 拆分，一个工具全搞定。在线即用，也可下载 Windows 桌面版。">
+  <meta property="og:title" content="小a的牛马工具站 — 图片排版生成 PDF · PDF 合并 · PDF 拆分 · OCR 识别">
+  <meta property="og:description" content="小a的牛马工具站：图片排版、PDF 合并、PDF 拆分与 OCR 识别，一个工具全搞定。在线即用，也可下载 Windows 桌面版。">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/favicon.ico">
   <link rel="stylesheet" href="assets/style.css">
@@ -55,7 +55,7 @@
       <div class="section-head">
         <span class="eyebrow">在线使用</span>
         <h2>小a的牛马工具站</h2>
-        <p>图片排版生成 PDF · 发票排版 · PDF 合并 · PDF 拆分。添加或拖入文件 → 点击生成 → 自动弹出预览并下载；所有处理都在你的浏览器本地完成，文件不会上传。</p>
+        <p>图片排版生成 PDF · 发票排版 · PDF 合并 · PDF 拆分 · OCR 识别。添加或拖入文件 → 点击生成 → 自动弹出预览并下载；所有处理都在你的浏览器本地完成，文件不会上传。</p>
       </div>
 
       <div class="tool-card" id="toolCard">
@@ -63,6 +63,7 @@
           <button class="tool-tab active" role="tab" aria-selected="true" aria-controls="panel-layout" data-tab="layout" type="button">图片排版</button>
           <button class="tool-tab" role="tab" aria-selected="false" aria-controls="panel-merge" data-tab="merge" type="button">PDF 合并</button>
           <button class="tool-tab" role="tab" aria-selected="false" aria-controls="panel-split" data-tab="split" type="button">PDF 拆分</button>
+          <button class="tool-tab" role="tab" aria-selected="false" aria-controls="panel-ocr" data-tab="ocr" type="button">OCR 识别</button>
           <span class="tool-tab-note" id="toolTabNote">A4 横向 · 2 / 3 / 4 张每页 · 发票排版</span>
         </div>
 
@@ -219,6 +220,100 @@
           </div>
           <p class="tool-status" id="splitStatus">拆分完成后会弹出预览，并可一键打包下载全部结果</p>
         </div>
+
+        <!-- ---------- 面板四：OCR 识别 ---------- -->
+        <div class="tool-panel" id="panel-ocr" role="tabpanel" data-panel="ocr" hidden>
+          <div class="dropzone" id="ocrDrop">
+            <span class="dz-ico" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"></rect><path d="M7 9h5M7 13h3M15 9h2M15 13h2"></path></svg>
+            </span>
+            <div class="dz-text">
+              <strong>把图片或 PDF 拖到这里识别文字</strong>
+              <span>支持 jpg / jpeg / png / bmp / webp / tif 与 PDF（PDF 按页识别）；OCR 引擎与识别过程全部在你的浏览器本地完成，文件不会上传</span>
+            </div>
+            <div class="dz-actions">
+              <button class="btn btn-primary btn-sm" id="ocrPick" type="button">＋ 添加图片 / PDF</button>
+            </div>
+            <input type="file" id="ocrInput" accept="image/png,image/jpeg,image/webp,image/bmp,image/tiff,.png,.jpg,.jpeg,.bmp,.webp,.tif,.tiff,application/pdf,.pdf" multiple hidden>
+          </div>
+
+          <div class="list-box" id="ocrListBox" hidden>
+            <div class="list-head">
+              <span id="ocrCount">已添加 0 个文件</span>
+              <div class="list-head-actions">
+                <button class="btn btn-text btn-xs" id="ocrClear" type="button">清空</button>
+              </div>
+            </div>
+            <div class="file-list" id="ocrFileList" role="list"></div>
+          </div>
+
+          <div class="tool-foot">
+            <div class="foot-left">
+              <span class="est" id="ocrEstimate">还没有添加文件</span>
+            </div>
+            <div class="foot-right">
+              <button class="btn btn-primary" id="ocrRun" type="button" disabled>开始识别</button>
+            </div>
+          </div>
+
+          <div class="ocr-progress-row" id="ocrProgressRow" hidden>
+            <progress class="ocr-progress" id="ocrProgress" value="0" max="100"></progress>
+            <span class="ocr-progress-text" id="ocrProgressText">0%</span>
+          </div>
+          <p class="tool-status" id="ocrStatus">请添加图片或 PDF，然后点击「开始识别」；识别结果请核对后再使用。</p>
+
+          <div class="ocr-result" id="ocrResult" hidden>
+            <div class="ocr-topbar">
+              <div class="ocr-pager">
+                <button class="btn btn-outline btn-xs" id="ocrPrevPage" type="button">‹ 上一页</button>
+                <span class="pv-info" id="ocrPageInfo">第 1 / 1 页</span>
+                <button class="btn btn-outline btn-xs" id="ocrNextPage" type="button">下一页 ›</button>
+              </div>
+              <div class="ocr-views" role="group" aria-label="结果视图">
+                <button class="btn btn-outline btn-xs active" id="ocrViewText" type="button">纯文字</button>
+                <button class="btn btn-outline btn-xs" id="ocrViewTable" type="button">表格</button>
+              </div>
+            </div>
+
+            <div class="ocr-body">
+              <div class="ocr-preview">
+                <span class="field-label">当前页预览</span>
+                <div class="ocr-preview-box">
+                  <img id="ocrPreviewImg" alt="当前页预览">
+                </div>
+              </div>
+              <div class="ocr-editor">
+                <div class="ocr-pane" id="ocrPaneText">
+                  <label class="field-label" for="ocrText">识别文字（可直接修改；复制 / 导出都用这里当前的内容）</label>
+                  <textarea id="ocrText" class="ocr-textarea" spellcheck="false" placeholder="识别结果会显示在这里"></textarea>
+                </div>
+                <div class="ocr-pane" id="ocrPaneTable" hidden>
+                  <div class="ocr-table-head">
+                    <span class="field-label">识别表格（点击单元格可修改；复制表格为 TSV，可直接粘贴到 Excel / WPS）</span>
+                    <span class="ocr-table-tools">
+                      <button class="btn btn-text btn-xs" id="ocrAddRow" type="button" title="在当前单元格下方插入一行">＋ 行</button>
+                      <button class="btn btn-text btn-xs" id="ocrDelRow" type="button" title="删除当前单元格所在行">－ 行</button>
+                      <button class="btn btn-text btn-xs" id="ocrAddCol" type="button" title="在当前单元格右侧插入一列">＋ 列</button>
+                      <button class="btn btn-text btn-xs" id="ocrDelCol" type="button" title="删除当前单元格所在列">－ 列</button>
+                    </span>
+                  </div>
+                  <div class="ocr-table-wrap" id="ocrTableWrap">
+                    <table id="ocrTable" class="ocr-table"></table>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ocr-actions">
+              <button class="btn btn-outline btn-sm" id="ocrCopyText" type="button">复制文字</button>
+              <button class="btn btn-outline btn-sm" id="ocrCopyTable" type="button">复制表格</button>
+              <button class="btn btn-primary btn-sm" id="ocrExportWord" type="button">导出 Word</button>
+              <button class="btn btn-primary btn-sm" id="ocrExportExcel" type="button">导出 Excel</button>
+              <button class="btn btn-outline btn-sm" id="ocrExportTxt" type="button">导出 TXT</button>
+            </div>
+            <p class="ocr-tip">当前查看第 <b id="ocrPageInfo2">1</b> 页；复制与导出都针对「当前页」。识别结果（尤其是金额、日期、编号）请核对后再使用。</p>
+          </div>
+        </div>
       </div>
 
       <p class="tool-privacy">
@@ -251,14 +346,14 @@
             </div>
           </div>
           <dl class="dl-meta">
-            <div><dt>版本</dt><dd>1.9</dd></div>
-            <div><dt>大小</dt><dd>约 94 MB</dd></div>
+            <div><dt>版本</dt><dd>1.10</dd></div>
+            <div><dt>大小</dt><dd id="dlSizeWin">约 120 MB</dd></div>
             <div><dt>类型</dt><dd>单文件 exe</dd></div>
           </dl>
           <ul class="dl-points">
-            <li>预览新增 WPS 风格打印：打印机/份数/灰度/页码范围/双面</li>
-            <li>图片排版、发票排版、PDF 合并、PDF 拆分四种功能</li>
-            <li>免安装，无需 Python 或其他运行环境</li>
+            <li>新增 OCR 识别：图片 / PDF 本地识别文字与表格，可编辑并导出 Word / Excel / TXT</li>
+            <li>图片排版、发票排版、PDF 合并、PDF 拆分，预览支持 WPS 风格打印</li>
+            <li>免安装，无需 Python 或其他运行环境，断网可用</li>
           </ul>
           <a class="btn btn-primary btn-block js-download-win" id="btnDownloadWin" href="#download" rel="noopener">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12M7 10l5 5 5-5M4 19h16"></path></svg>
@@ -359,7 +454,7 @@
       </span>
       <div>
         <strong>小a的牛马工具站</strong>
-        <p>图片排版生成 PDF · PDF 合并 · PDF 拆分</p>
+        <p>图片排版生成 PDF · PDF 合并 · PDF 拆分 · OCR 识别</p>
       </div>
     </div>
     <nav class="footer-links" aria-label="页脚导航">
