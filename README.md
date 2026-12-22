@@ -97,18 +97,18 @@ git push -u origin main
 https://github.com/<你的用户名>/<仓库名>/releases/latest/download/ImageLayoutTool-win64.exe
 ```
 
-> 当前仓库已发布 **v1.8** Release，附件为 `ImageLayoutTool-win64.exe`（约 92MB），下载按钮已可用；以后发新版本按下面步骤再发一次即可。
+> 当前仓库已发布 **v1.9** Release，附件为 `ImageLayoutTool-win64.exe`（约 94MB），下载按钮已可用；以后发新版本按下面步骤再发一次即可。
 
 把桌面版 exe 上传成一个 Release 附件：
 
-1. 把桌面版 exe（工作区里的 `图片排版工具.exe`，约 92MB）**重命名为 `ImageLayoutTool-win64.exe`**。
+1. 把桌面版 exe（工作区里的 `图片排版工具.exe`，约 94MB）**重命名为 `ImageLayoutTool-win64.exe`**。
 2. 打开 GitHub 仓库页面 → 右侧 **Releases → Create a new release**（或 Draft a new release）。
-3. **Choose a tag** 填 `v1.8`（点 “+ Create new tag: v1.8 on publish”）。
+3. **Choose a tag** 填 `v1.9`（点 “+ Create new tag: v1.9 on publish”）。
 4. **Attach binaries**：把 `ImageLayoutTool-win64.exe` 拖进附件框，等待上传完成。
 5. 点 **Publish release**。
 6. 刷新你的网页，点「立即下载」，浏览器就会开始下载最新版 exe。
 
-> 说明：GitHub 网页直接上传到仓库的文件上限是 25MB，exe 约 92MB，**不能**用「Add file → Upload files」上传到仓库文件里，必须放在 Releases 附件中（单个附件上限 2GB）。
+> 说明：GitHub 网页直接上传到仓库的文件上限是 25MB，exe 约 94MB，**不能**用「Add file → Upload files」上传到仓库文件里，必须放在 Releases 附件中（单个附件上限 2GB）。
 
 ### 不用 Releases 的替代方式（可选）
 
@@ -186,6 +186,12 @@ python -m http.server 8000
 ---
 
 ## 八、更新记录
+
+- **v1.4**
+  - 桌面版升级到 **v1.9**：图片排版、PDF 合并、PDF 拆分三个预览窗口都新增「打印」按钮（或 Ctrl+P）；
+  - 新增 WPS 风格打印窗口：打印机选择/属性、打印份数、灰度打印、所有页面/当前页面/页码范围、奇偶页面、逆序打印、适合打印边距/实际大小/缩小过大页面、纸张大小（A4/A3/A5/B5/Letter）、自动/纵向/横向、双面打印，右侧实时预览；
+  - 点「打印」直接调用 Windows 打印驱动输出，不改动原有生成/合并/拆分逻辑；
+  - 已发布 v1.9 GitHub Release 并上传 `ImageLayoutTool-win64.exe`（约 94MB）。
 
 - **v1.3**
   - 图片排版新增「发票排版」模式：每页 2 张、横版发票自动逆时针旋转 90°、先裁四周空白；文本「发票排版.pdf」；
