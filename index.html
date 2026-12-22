@@ -55,7 +55,7 @@
       <div class="section-head">
         <span class="eyebrow">在线使用</span>
         <h2>小a的牛马工具站</h2>
-        <p>图片排版生成 PDF · PDF 合并 · PDF 拆分。添加或拖入文件 → 点击生成 → 自动弹出预览并下载；所有处理都在你的浏览器本地完成，文件不会上传。</p>
+        <p>图片排版生成 PDF · 发票排版 · PDF 合并 · PDF 拆分。添加或拖入文件 → 点击生成 → 自动弹出预览并下载；所有处理都在你的浏览器本地完成，文件不会上传。</p>
       </div>
 
       <div class="tool-card" id="toolCard">
@@ -63,7 +63,7 @@
           <button class="tool-tab active" role="tab" aria-selected="true" aria-controls="panel-layout" data-tab="layout" type="button">图片排版</button>
           <button class="tool-tab" role="tab" aria-selected="false" aria-controls="panel-merge" data-tab="merge" type="button">PDF 合并</button>
           <button class="tool-tab" role="tab" aria-selected="false" aria-controls="panel-split" data-tab="split" type="button">PDF 拆分</button>
-          <span class="tool-tab-note" id="toolTabNote">A4 横向 · 2 / 3 / 4 张每页</span>
+          <span class="tool-tab-note" id="toolTabNote">A4 横向 · 2 / 3 / 4 张每页 · 发票排版</span>
         </div>
 
         <!-- ---------- 面板一：图片排版 ---------- -->
@@ -96,6 +96,11 @@
 
           <div class="tool-foot">
             <div class="foot-left">
+              <span class="field-label">排版模式</span>
+              <div class="seg" id="layoutMode" role="group" aria-label="排版模式">
+                <button type="button" class="active" data-mode="normal">普通图片</button>
+                <button type="button" data-mode="invoice" title="每页 2 张发票：横版发票自动逆时针旋转 90°，PDF 页先裁掉四周空白">发票排版</button>
+              </div>
               <span class="field-label">每页张数</span>
               <div class="seg" id="layoutPer" role="group" aria-label="每页张数">
                 <button type="button" class="active" data-per="2">2 张</button>
@@ -109,7 +114,7 @@
               <button class="btn btn-primary" id="layoutGenerate" type="button" disabled>生成 PDF</button>
             </div>
           </div>
-          <p class="tool-status" id="layoutStatus">请添加图片或 PDF 开始排版（默认 2 张每页：左图右空）</p>
+          <p class="tool-status" id="layoutStatus">请添加图片或 PDF 开始排版（默认 2 张每页：左图右空；也可切到「发票排版」：每页 2 张，横版发票自动旋转 90°）</p>
         </div>
 
         <!-- ---------- 面板二：PDF 合并 ---------- -->
@@ -246,13 +251,13 @@
             </div>
           </div>
           <dl class="dl-meta">
-            <div><dt>版本</dt><dd>1.7</dd></div>
+            <div><dt>版本</dt><dd>1.8</dd></div>
             <div><dt>大小</dt><dd>约 92 MB</dd></div>
             <div><dt>类型</dt><dd>单文件 exe</dd></div>
           </dl>
           <ul class="dl-points">
-            <li>支持图片 / PDF 拖拽添加、应用内预览</li>
-            <li>图片排版、PDF 合并、PDF 拆分三个独立页签</li>
+            <li>发票排版：每页 2 张，横版发票自动旋转 90°</li>
+            <li>图片排版、发票排版、PDF 合并、PDF 拆分四个页签</li>
             <li>免安装，无需 Python 或其他运行环境</li>
           </ul>
           <a class="btn btn-primary btn-block js-download-win" id="btnDownloadWin" href="#download" rel="noopener">

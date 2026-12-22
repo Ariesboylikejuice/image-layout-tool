@@ -187,7 +187,7 @@
 
   // 三个功能页签切换
   var TAB_NOTES = {
-    layout: 'A4 横向 · 2 / 3 / 4 张每页',
+    layout: 'A4 横向 · 2 / 3 / 4 张每页 · 支持发票排版',
     merge: '原样合并 · 保留文字与清晰度',
     split: '每页拆分 / 按页码范围分组',
   };
@@ -215,7 +215,12 @@
   // ======================================================================
   // 二、图片排版
   // ======================================================================
-  var layout = { items: [], perPage: 2, busy: false };
+  var layout = { items: [], perPage: 2, mode: 'normal', busy: false };
+
+  // 当前生效的每页张数：发票排版固定 2 张（每张旋转 90°，和示例排版一致）
+  function layoutPerPage() {
+    return layout.mode === 'invoice' ? 2 : layout.perPage;
+  }
 
   // 读取图片的像素尺寸
   function imageDims(file) {
@@ -347,9 +352,11 @@
         '</div>';
     }).join('');
 
-    var pages = items.length ? Math.ceil(items.length / layout.perPage) : 0;
+    var perPage = layoutPerPage();
+    var pages = items.length ? Math.ceil(items.length / perPage) : 0;
+    var invoice = layout.mode === 'invoice';
     $('#layoutEstimate').textContent = items.length
-      ? items.length + ' 张 · 预计 ' + pages + ' 页（每页 ' + layout.perPage + ' 张）'
+      ? items.length + ' 张 · 预计 ' + pages + ' 页（' + (invoice ? '发票排版：每页 2 张，横版旋转 90°' : '每页 ' + layout.perPage + ' 张') + '）'
       : '还没有添加文件';
 
     var disabled = items.length === 0 || layout.busy;
@@ -359,6 +366,13 @@
       $('#layoutGenerate').textContent = '生成 PDF';
       $('#layoutPreview').textContent = '预览排版';
     }
+    // 发票排版固定 2 张/页，此时「每页张数」不可改
+    $$('#layoutPer button').forEach(function (b) {
+      b.disabled = layout.busy || invoice;
+    });
+    $$('#layoutMode button').forEach(function (b) {
+      b.disabled = layout.busy;
+    });
   }
 
   // 添加队列：连续多次选择 / 拖入文件时依次处理，不丢文件
@@ -451,8 +465,9 @@
 
     return chain.then(function () {
       if (addedCount) {
-        var pages = Math.ceil(layout.items.length / layout.perPage);
+        var pages = Math.ceil(layout.items.length / layoutPerPage());
         layoutSetStatus('已添加 ' + layout.items.length + ' 张，预计输出 ' + pages + ' 页' +
+          (layout.mode === 'invoice' ? '（发票排版：每页 2 张，横版旋转 90°）' : '') +
           (skipped.length ? '（已跳过 ' + skipped.length + ' 个不支持的文件）' : ''));
       } else {
         layoutSetStatus('没有添加任何文件' + (skipped.length ? '（不支持的文件类型）' : ''));
@@ -546,13 +561,129 @@
     });
   }
 
+  // ======================================================================
+  // 发票排版：每页 2 张，横版发票逆时针旋转 90°（PDF 页先裁掉四周空白）
+  // 效果和常见的「一张 A4 横向打两张电子发票」排版一致：二维码在左下、
+  // 标题竖排在左侧，两张并排铺满整页。
+  // ======================================================================
+  var INVOICE_WHITE_THRESH = 244; // 任一通道低于该值视为内容（发票线条、印章、二维码、文字）
+
+  // 把排版列表里的一项（图片文件 / PDF 渲染出的 PNG）解码成白底 canvas
+  async function itemToCanvas(item) {
+    if (item.bytes) {
+      var blob = new Blob([item.bytes], { type: 'image/png' });
+      var bmp = await createImageBitmap(blob);
+      var c = document.createElement('canvas');
+      c.width = bmp.width;
+      c.height = bmp.height;
+      var g = c.getContext('2d');
+      g.fillStyle = '#ffffff';
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(bmp, 0, 0);
+      if (bmp.close) bmp.close();
+      return c;
+    }
+    return decodeToCanvas(item.file);
+  }
+
+  // 裁掉四周纯白空白，返回新的 canvas（找不出有效内容时原样返回）
+  function trimCanvasWhite(canvas, pad) {
+    var w = canvas.width, h = canvas.height;
+    if (w < 16 || h < 16) return canvas;
+    var data;
+    try { data = canvas.getContext('2d').getImageData(0, 0, w, h).data; } catch (e) { return canvas; }
+    var top = -1, bottom = -1, left = w, right = -1;
+    for (var y = 0; y < h; y++) {
+      var row = y * w * 4;
+      var hit = false;
+      for (var x = 0; x < w; x++) {
+        var i = row + x * 4;
+        if (data[i] < INVOICE_WHITE_THRESH || data[i + 1] < INVOICE_WHITE_THRESH || data[i + 2] < INVOICE_WHITE_THRESH) {
+          hit = true;
+          if (x < left) left = x;
+          if (x > right) right = x;
+        }
+      }
+      if (hit) {
+        if (top < 0) top = y;
+        bottom = y;
+      }
+    }
+    if (right < 0) return canvas; // 整页空白
+    var bw = right - left + 1, bh = bottom - top + 1;
+    // 内容太小（可能是噪点）就不裁
+    if (bw < 24 || bh < 24 || (bw * bh) < (w * h) * 0.02) return canvas;
+    var x0 = Math.max(0, left - pad), y0 = Math.max(0, top - pad);
+    var x1 = Math.min(w, right + 1 + pad), y1 = Math.min(h, bottom + 1 + pad);
+    if (x0 === 0 && y0 === 0 && x1 === w && y1 === h) return canvas;
+    var out = document.createElement('canvas');
+    out.width = x1 - x0;
+    out.height = y1 - y0;
+    var og = out.getContext('2d');
+    og.fillStyle = '#ffffff';
+    og.fillRect(0, 0, out.width, out.height);
+    og.drawImage(canvas, x0, y0, x1 - x0, y1 - y0, 0, 0, x1 - x0, y1 - y0);
+    return out;
+  }
+
+  // 逆时针旋转 90°（原图左上角转到左下角；发票右上角的发票号码会跑到左上角，与示例一致）
+  function rotateCanvasCCW(src) {
+    var out = document.createElement('canvas');
+    out.width = src.height;
+    out.height = src.width;
+    var ctx = out.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, out.width, out.height);
+    // 变换：x' = y，y' = 原宽 - x
+    ctx.setTransform(0, -1, 1, 0, 0, src.width);
+    ctx.drawImage(src, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    return out;
+  }
+
+  function canvasToPngBytes(canvas) {
+    return new Promise(function (resolve, reject) {
+      canvas.toBlob(function (blob) {
+        if (!blob) { reject(new Error('发票图片转换失败')); return; }
+        blob.arrayBuffer().then(function (b) { resolve(new Uint8Array(b)); }, reject);
+      }, 'image/png');
+    });
+  }
+
+  // 生成「发票排版」可嵌入的对象：先裁四周空白，再把横版发票逆时针旋转 90°（已是竖版则不动）
+  async function embedInvoiceItem(pdfDoc, item) {
+    if (!item.invoiceReady) {
+      var canvas = await itemToCanvas(item);
+      var trimmed = trimCanvasWhite(canvas, 8);
+      if (trimmed !== canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+        canvas = trimmed;
+      }
+      if (canvas.width > canvas.height) {
+        var rot = rotateCanvasCCW(canvas);
+        canvas.width = 0;
+        canvas.height = 0;
+        canvas = rot;
+      }
+      var bytes = await canvasToPngBytes(canvas);
+      item.invoiceReady = { bytes: bytes, width: canvas.width, height: canvas.height };
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    var ref = await pdfDoc.embedPng(item.invoiceReady.bytes);
+    return { ref: ref, width: item.invoiceReady.width, height: item.invoiceReady.height };
+  }
+
   // 排版并生成 PDF（A4 横向，每页 2/3/4 栏，原比例居中，白底）
-  async function buildLayoutPdf(items, perPage, onProgress) {
+  // invoice=true 时为发票排版：固定每页 2 张、横版旋转 90°
+  async function buildLayoutPdf(items, perPage, onProgress, invoice) {
     var PDFDocument = window.PDFLib.PDFDocument;
+    if (invoice) perPage = 2;
     var pdf = await PDFDocument.create();
-    pdf.setTitle('图片排版');
+    pdf.setTitle(invoice ? '发票排版' : '图片排版');
     pdf.setAuthor('图片排版工具');
-    pdf.setSubject('每页 ' + perPage + ' 张 · A4 横向');
+    pdf.setSubject(invoice ? '发票排版 · 每页 2 张 · 横版旋转 90° · A4 横向' : '每页 ' + perPage + ' 张 · A4 横向');
     pdf.setCreator('图片排版工具 网页版');
 
     var innerW = (297 - 2 * MARGIN_X) * MM;
@@ -569,7 +700,7 @@
         if (idx >= items.length) break;
         onProgress && onProgress(idx + 1, items.length);
         await nextFrame();
-        var img = await getEmbeddableImage(pdf, items[idx]);
+        var img = invoice ? await embedInvoiceItem(pdf, items[idx]) : await getEmbeddableImage(pdf, items[idx]);
         var scale = Math.min(availW / img.width, availH / img.height);
         var w = img.width * scale;
         var h = img.height * scale;
@@ -593,15 +724,16 @@
     $('#layoutGenerate').textContent = '生成中…';
     $('#layoutPreview').textContent = '处理中…';
     var itemCount = layout.items.length;
-    var perPage = layout.perPage;
+    var perPage = layoutPerPage();
+    var invoice = layout.mode === 'invoice';
     var pages = Math.ceil(itemCount / perPage);
-    layoutSetStatus('正在生成 PDF…');
+    layoutSetStatus(invoice ? '正在生成发票排版 PDF…' : '正在生成 PDF…');
 
     buildLayoutPdf(layout.items, perPage, function (done, total) {
       layoutSetStatus('正在生成 PDF：' + done + ' / ' + total + ' 张…');
-    }).then(function (bytes) {
-      var fileName = '图片排版.pdf';
-      layoutSetStatus('已生成：共 ' + itemCount + ' 张，输出 ' + pages + ' 页' + (mode === 'download' ? '，已开始下载' : ''));
+    }, invoice).then(function (bytes) {
+      var fileName = invoice ? '发票排版.pdf' : '图片排版.pdf';
+      layoutSetStatus('已生成：共 ' + itemCount + ' 张，输出 ' + pages + ' 页' + (invoice ? '（发票排版）' : '') + (mode === 'download' ? '，已开始下载' : ''));
       openPreview([{ name: fileName, downloadName: fileName, bytes: bytes }], {});
       if (mode === 'download') {
         downloadBlob(new Blob([bytes], { type: 'application/pdf' }), fileName);
@@ -637,15 +769,37 @@
       imgInput.click();
     });
 
+    // 排版模式：普通图片 / 发票排版（每页 2 张，横版旋转 90°）
+    $$('#layoutMode button').forEach(function (b) {
+      b.addEventListener('click', function () {
+        if (layout.busy) return;
+        var mode = b.dataset.mode === 'invoice' ? 'invoice' : 'normal';
+        if (mode === layout.mode) return;
+        layout.mode = mode;
+        $$('#layoutMode button').forEach(function (x) { x.classList.toggle('active', x === b); });
+        refreshLayout();
+        if (layout.items.length) {
+          var pages = Math.ceil(layout.items.length / layoutPerPage());
+          layoutSetStatus(mode === 'invoice'
+            ? '发票排版：每页 2 张，横版发票自动逆时针旋转 90°（PDF 页会先裁掉四周空白），共 ' + layout.items.length + ' 张，预计输出 ' + pages + ' 页'
+            : '普通排版：每页 ' + layout.perPage + ' 张，共 ' + layout.items.length + ' 张，预计输出 ' + pages + ' 页');
+        } else {
+          layoutSetStatus(mode === 'invoice'
+            ? '发票排版：添加电子发票 PDF 或发票图片，每页 2 张，横版自动逆时针旋转 90°'
+            : '请添加图片或 PDF 开始排版（默认 2 张每页：左图右空）');
+        }
+      });
+    });
+
     // 每页张数
     $$('#layoutPer button').forEach(function (b) {
       b.addEventListener('click', function () {
-        if (layout.busy) return;
+        if (layout.busy || layout.mode === 'invoice') return;
         layout.perPage = parseInt(b.dataset.per, 10) || 2;
         $$('#layoutPer button').forEach(function (x) { x.classList.toggle('active', x === b); });
         refreshLayout();
         if (layout.items.length) {
-          var pages = Math.ceil(layout.items.length / layout.perPage);
+          var pages = Math.ceil(layout.items.length / layoutPerPage());
           layoutSetStatus('每页 ' + layout.perPage + ' 张，共 ' + layout.items.length + ' 张，预计输出 ' + pages + ' 页');
         }
       });
@@ -674,7 +828,7 @@
       }
       refreshLayout();
       if (layout.items.length) {
-        layoutSetStatus('已添加 ' + layout.items.length + ' 张，预计输出 ' + Math.ceil(layout.items.length / layout.perPage) + ' 页');
+        layoutSetStatus('已添加 ' + layout.items.length + ' 张，预计输出 ' + Math.ceil(layout.items.length / layoutPerPage()) + ' 页');
       } else {
         layoutSetStatus('请添加图片或 PDF 开始排版（默认 2 张每页：左图右空）');
       }
